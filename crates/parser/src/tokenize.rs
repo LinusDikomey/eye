@@ -203,10 +203,14 @@ impl<'a> Tokenizer<'a> {
                 b'0'..=b'9' => {
                     // int/float literal
                     let mut is_float = false;
+                    let mut just_saw_dot = false;
                     while matches!(self.peek_byte(), Some(b'0'..=b'9' | b'.')) {
-                        if self.next_byte().unwrap() == b'.' {
+                        just_saw_dot = self.next_byte().unwrap() == b'.';
+                        if just_saw_dot {
                             if let Some(b'.') = self.peek_byte() {
-                                self.pos -= 1;
+                                // this is a range literal following a number. Don't continue
+                                // parsing. The code after the while loop will step back before the
+                                // dot
                                 break;
                             }
                             if is_float {
@@ -216,6 +220,11 @@ impl<'a> Tokenizer<'a> {
                             }
                             is_float = true;
                         }
+                    }
+                    // trailing dot doesn't make the literal a float
+                    if just_saw_dot {
+                        is_float = false;
+                        self.pos -= 1;
                     }
                     if is_float {
                         TokenType::FloatLiteral

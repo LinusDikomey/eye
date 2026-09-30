@@ -44,7 +44,7 @@ main :: fn {
   # print("Half your number is: ", string(y), "\n")
   print("Some calculations:\n")
   # test()("Calling return value from test()\n")
-  printVec3(addVec3(Vec3(x: 1., y: 2., z: 3.), Vec3(x: 4., y: 7., z: 9.)))
+  printVec3(addVec3(Vec3(x: 1.0, y: 2.0, z: 3.0), Vec3(x: 4.0, y: 7.0, z: 9.0)))
 
   i := 5
   while i < 10: i = incAndPrint(i)
@@ -65,7 +65,7 @@ main :: fn {
     println(obj.pos.y + obj.rot.z)
   }
   # Here Vec3 means Vec3 from the global scope again
-  v := Vec3(x: 1., y: 2.5, z: 3.141)
+  v := Vec3(x: 1.0, y: 2.5, z: 3.141)
   printVec3(v)
   commentTest()
   bye()

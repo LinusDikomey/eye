@@ -123,11 +123,11 @@ impl<'a> fmt::Display for HirDisplay<'a> {
             &Node::Assign(lval, val, assign_ty, ty) => {
                 let op = match assign_ty {
                     AssignType::Assign => "",
-                    AssignType::AddAssign => "-add",
-                    AssignType::SubAssign => "-sub",
-                    AssignType::MulAssign => "-mul",
-                    AssignType::DivAssign => "-div",
-                    AssignType::ModAssign => "-mod",
+                    AssignType::Add => "-add",
+                    AssignType::Sub => "-sub",
+                    AssignType::Mul => "-mul",
+                    AssignType::Div => "-div",
+                    AssignType::Mod => "-mod",
                 };
                 cwrite!(
                     f,

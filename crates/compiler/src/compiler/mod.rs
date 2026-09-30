@@ -252,6 +252,7 @@ impl Compiler {
                 ModuleStorage::String(contents) => contents.clone(),
             };
             let mut errors = Errors::new();
+            tracing::debug!(target: "ast", module = self.module_path(module_id), "Parsing...");
             let ast = parser::parse(contents, &mut errors, definitions);
             tracing::debug!(target: "ast", module = self.module_path(module_id), "Finished parsing:\n{}", ast);
             self.errors.add_module(module_id, errors);

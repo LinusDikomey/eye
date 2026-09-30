@@ -549,11 +549,11 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
                     ctx.builder.append(mem.Store(lval, val));
                     return Ok(ValueOrPlace::Value(Ref::UNIT));
                 }
-                AssignType::AddAssign => Arithmetic::Add,
-                AssignType::SubAssign => Arithmetic::Sub,
-                AssignType::MulAssign => Arithmetic::Mul,
-                AssignType::DivAssign => Arithmetic::Div,
-                AssignType::ModAssign => Arithmetic::Mod,
+                AssignType::Add => Arithmetic::Add,
+                AssignType::Sub => Arithmetic::Sub,
+                AssignType::Mul => Arithmetic::Mul,
+                AssignType::Div => Arithmetic::Div,
+                AssignType::Mod => Arithmetic::Mod,
             };
 
             let ty = ctx.get_hir_type(ty)?;
