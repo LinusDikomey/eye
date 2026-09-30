@@ -14,6 +14,7 @@ use root.println
 use root.input
 use root.panic
 use root.Eq
+use root.swap
 
 use root.option.Option
 use root.result.Result

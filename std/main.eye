@@ -123,6 +123,24 @@ sort :: fn(l *List[u64]) {
   }
 }
 
+sort_by :: fn[T, F: call.Fn[(T, T), Ordering]](l *List[T], cmp F) {
+  if l.len < 2: ret
+  i := 0
+  while i < l.len {
+    j := 0
+    while j < l.len - 1 - i {
+      a := l.get(j)
+      b := l.get(j + 1)
+      if .Greater := cmp(a, b) {
+        l.put(j + 1, a)
+        l.put(j, b)
+      }
+      j += 1
+    }
+    i += 1
+  }
+}
+
 Eq :: trait {
   eq :: fn(this Self, other Self) -> bool
 } for {
@@ -212,4 +230,10 @@ min :: fn[T: Ord](a T, b T) -> T: match Ord.ord(a, b) {
   .Less: a,
   .Equal: a,
   .Greater: b,
+}
+
+swap :: fn[T](a *T, b *T) {
+  tmp := a^
+  a^ = b^
+  b^ = tmp
 }

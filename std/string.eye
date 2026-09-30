@@ -6,6 +6,7 @@ use root.c.printf
 use root.c.exit
 use root.panic
 use root.int.Int
+use root.hash.Map
 
 # represents a string slice
 str :: struct {
@@ -266,6 +267,27 @@ ToString :: trait {
                 i += 1
             }
             push_str(&s, "]")
+            ret str(ptr: s.buf, len: s.len)
+        }
+    }
+
+    impl[K: ToString, V: ToString] _ for Map[K, V] {
+        to_string :: fn(this *Map[K, V]) -> str {
+            s := List.new()
+            push_str(&s, "{")
+            i := 0
+            for (k, v) in this.iter() {
+                if i != 0: push_str(&s, ", ")
+                k_str := ToString.to_string(k)
+                push_str(&s, k_str)
+                root.c.free(k_str.ptr)
+                push_str(&s, ":")
+                v_str := ToString.to_string(v)
+                push_str(&s, v_str)
+                root.c.free(v_str.ptr)
+                i += 1
+            }
+            push_str(&s, "}")
             ret str(ptr: s.buf, len: s.len)
         }
     }
