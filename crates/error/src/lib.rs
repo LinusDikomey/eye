@@ -176,7 +176,7 @@ pub enum Error {
     },
     TraitSignatureMismatch(ImplIncompatibility),
     UnsatisfiedTraitBound {
-        trait_name: Box<str>,
+        bound: Box<str>,
         ty: String,
     },
     TypeAnnotationNeeded {
@@ -443,8 +443,8 @@ impl Error {
                 ImplIncompatibility::ReturnType => "the return type is different".to_owned(),
                 ImplIncompatibility::CallConv => "the calling convention is different".to_owned(),
             },
-            Error::UnsatisfiedTraitBound { trait_name, ty } => {
-                cformat!("the type #m<{ty}> doesn't satisfy the #m<{trait_name}> trait")
+            Error::UnsatisfiedTraitBound { bound, ty } => {
+                cformat!("the type #m<{ty}> doesn't satisfy the #m<{bound}> trait bound")
             }
             Error::TypeAnnotationNeeded { bound } => {
                 cformat!("a type satisfying #c<{bound}> is needed")

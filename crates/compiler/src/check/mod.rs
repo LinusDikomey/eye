@@ -533,14 +533,16 @@ impl<H: Hooks> Ctx<'_, H> {
                 true
             }
             Ok(None) => {
-                let trait_name = self
-                    .compiler
-                    .get_trait_name(bound.trait_id.0, bound.trait_id.1)
-                    .into();
+                let bound = self
+                    .hir
+                    .types
+                    .display_bound(self.compiler, self.generics, bound)
+                    .to_string()
+                    .into_boxed_str();
                 self.compiler.errors.emit(
                     self.module,
                     Error::UnsatisfiedTraitBound {
-                        trait_name,
+                        bound,
                         ty: self.type_to_string(var),
                     }
                     .at_span(span),

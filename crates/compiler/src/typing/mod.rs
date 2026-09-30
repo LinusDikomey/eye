@@ -1009,10 +1009,24 @@ impl TypeTable {
         &'a self,
         compiler: &'a Compiler,
         generics: &'a Generics,
-        ty: LocalTypeId,
+        ty: impl Into<TypeInfoOrIdx>,
     ) -> display::TypeDisplay<'a> {
         display::TypeDisplay {
-            ty,
+            ty: self.get_info_or_idx(ty.into()),
+            table: self,
+            compiler,
+            generics,
+        }
+    }
+
+    pub fn display_bound<'a>(
+        &'a self,
+        compiler: &'a Compiler,
+        generics: &'a Generics,
+        bound: Bound,
+    ) -> display::BoundDisplay<'a> {
+        display::BoundDisplay {
+            bound,
             table: self,
             compiler,
             generics,
@@ -1504,11 +1518,6 @@ impl TypeTable {
             for bound in bounds.iter() {
                 let bound = self.bounds[bound.0 as usize];
                 let span = bound.span;
-                let Some(checked_trait) =
-                    compiler.get_checked_trait(bound.trait_id.0, bound.trait_id.1)
-                else {
-                    continue;
-                };
                 // TODO: probably should retry impl candidates in a loop as long as one bound has
                 // multiple candidates but progress is made
                 match self.unify_bound_with_info(compiler, function_generics, info, bound) {
@@ -1516,7 +1525,10 @@ impl TypeTable {
                         continue;
                     }
                     Ok(None) => {
-                        let trait_name = checked_trait.name.clone();
+                        let bound = self
+                            .display_bound(compiler, function_generics, bound)
+                            .to_string()
+                            .into_boxed_str();
                         let mut type_name = String::new();
                         self.type_to_string_inner(
                             compiler,
@@ -1527,7 +1539,7 @@ impl TypeTable {
                         compiler.errors.emit(
                             module,
                             Error::UnsatisfiedTraitBound {
-                                trait_name,
+                                bound,
                                 ty: type_name,
                             }
                             .at_span(span),
@@ -1743,6 +1755,15 @@ impl TypeTable {
         bound: Bound,
     ) -> Result<Option<TypeInfoOrIdx>, InvalidTypeError> {
         // TODO: improve errors to provide the concrete bound/type that failed
+        let _enter = tracing::span!(
+            tracing::Level::INFO,
+            "unify_bound_with_info",
+            ty = self.display(compiler, function_generics, ty).to_string(),
+            bound = self
+                .display_bound(compiler, function_generics, bound)
+                .to_string(),
+        )
+        .entered();
         let mut has_invalid_type = false;
         let base = match ty {
             TypeInfo::Known(known) => match compiler.types.lookup(known) {
