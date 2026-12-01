@@ -20,6 +20,8 @@ zip :: fn[T1, T2, I1: Iterator[T1], I2: Iterator[T2]](i1 I1, i2 I2) -> Zip[T1, T
   i2: i2
 )
 
+take :: fn[T, I: Iterator[T]](it I, count usize) -> Take[T, I]: Take(it: it, count: count)
+
 collect :: fn[T, I: Iterator[T]](it I) -> List[T] {
   l := List.new()
   while .Some(item) := Iterator.next(&it) {
@@ -32,6 +34,14 @@ sum :: fn[T: Int, I: Iterator[T]](it I) -> T {
   s := Int.zero()
   while .Some(x) := Iterator.next(&it) {
     s = Int.add(s, x)
+  }
+  ret s
+}
+
+product :: fn[T: Int, I: Iterator[T]](it I) -> T {
+  s := Int.one()
+  while .Some(x) := Iterator.next(&it) {
+    s = Int.mul(s, x)
   }
   ret s
 }
@@ -103,6 +113,19 @@ Zip :: struct[T1, T2, I1: Iterator[T1], I2: Iterator[T2]] {
         (.Some(a), .Some(b)): .Some((a, b)),
         _: .None,
       }
+    }
+  }
+}
+
+Take :: struct[T, I: Iterator[T]] {
+  it I
+  count usize
+
+  impl Iterator[T] {
+    next :: fn(self *Take[T, I]) -> Option[T] {
+      if self.count == 0: ret .None
+      self.count -= 1
+      Iterator.next(&self.it)
     }
   }
 }
