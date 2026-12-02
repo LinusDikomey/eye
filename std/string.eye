@@ -161,6 +161,16 @@ str :: struct {
         if index >= this.len: ret .None
         ret .Some(str(ptr: ptr_add(this.ptr, index), len: 1))
     }
+
+    impl Iterator[str] {
+        next :: fn(self *str) -> Option[str] {
+            if self.len == 0: ret .None
+            s := str(ptr: self.ptr, len: 1)
+            self.ptr = ptr_add(self.ptr, 1)
+            self.len -= 1
+            ret .Some(s)
+        }
+    }
 }
 
 NEWLINE: i8 : 10
