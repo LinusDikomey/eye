@@ -23,6 +23,7 @@ use root.string.str
 use root.string.ToString
 
 use root.list.List
+use root.hash.Map
 
 use root.int.abs
 
