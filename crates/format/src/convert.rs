@@ -375,7 +375,6 @@ impl<'a> Converter<'a> {
                     self.impl_body(&mut group, base);
                     group.push("\n".into());
                 }
-                dbg!(&group);
                 self.close_group(nodes, group, def.t_rbrace);
             }
             &Expr::Trait { id } => {

@@ -80,9 +80,13 @@ impl<'a, H: Hooks> Ctx<'a, H> {
                     ),
                     "function base type should not be possible to obtain"
                 );
-                let generic_count = self.compiler.get_base_type_generic_count(base);
-                let base_generic_count = generic_count.into();
-                let base_generics = self.hir.types.add_multiple_unknown(base_generic_count);
+                let def = self.compiler.get_base_type_def(base);
+                let called_span = self.span(call.called_expr);
+                let base_generics = def.generics.instantiate(
+                    &mut self.hir.types,
+                    &self.compiler.types,
+                    called_span,
+                );
                 let info = TypeInfo::Instance(base, base_generics);
                 return instance_type_called(self, base, info, base_generics.into());
             }

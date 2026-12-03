@@ -512,8 +512,10 @@ impl TypeTable {
         mut b: LocalTypeId,
         generics: &Generics,
         compiler: &Compiler,
-        span: impl FnOnce() -> ModuleSpan,
+        span: impl Fn() -> ModuleSpan,
     ) {
+        let _original_a = a;
+        let _original_b = b;
         let a_ty = loop {
             match self.types[a.idx()] {
                 TypeInfoOrIdx::Idx(idx) => a = idx,
@@ -531,7 +533,30 @@ impl TypeTable {
             return;
         }
         self.types[b.idx()] = TypeInfoOrIdx::Idx(a);
+
+        #[cfg(debug_assertions)]
+        // retrieve the span for tracing. Can't be done in the tracing block below
+        // as the call moves the closure
+        let debug_span = span();
+
         let new = self.unify_infos_or_error(a_ty, b_ty, generics, compiler, span);
+        #[cfg(debug_assertions)]
+        {
+            let src = compiler.get_module_ast(debug_span.module).src();
+            let pos = error::calculate_position(src, debug_span.span.start);
+            tracing::debug!(
+               target: "unify",
+               pos = format!("{}:{}", pos.line + 1, pos.column + 1),
+               "Unifying {}({})={} with {}({})={} => {}",
+               _original_a.0,
+               a.0,
+               self.display(compiler, generics, a_ty),
+               _original_b.0,
+               b.0,
+               self.display(compiler, generics, b_ty),
+               self.display(compiler, generics, self.get_info_or_idx(new)),
+            );
+        }
         self.types[a.idx()] = new;
     }
 

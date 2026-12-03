@@ -571,7 +571,7 @@ impl<'a> fmt::Display for LValueDisplay<'a> {
         let display_ty = |ty| compiler.display_type(ty, generics);
         match hir[*lval] {
             LValue::Invalid => cwrite!(f, "(#b<invalid>)"),
-            LValue::Variable(id) => cwrite!(f, "(#b<var> #y<{}>)", id.0),
+            LValue::Variable(id) => cwrite!(f, "#g<${}>", id.0),
             LValue::Global(module, id) => cwrite!(f, "(#b<global> {} {})", module.idx(), id.idx()),
             LValue::Deref(val) => {
                 cwrite!(f, "(deref {})", display(val))
