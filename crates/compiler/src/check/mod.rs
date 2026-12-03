@@ -318,7 +318,7 @@ impl<H: Hooks> Ctx<'_, H> {
         )
     }
 
-    fn unify(&mut self, a: LocalTypeId, b: LocalTypeId, span: impl FnOnce(&Ast) -> TSpan) {
+    fn unify(&mut self, a: LocalTypeId, b: LocalTypeId, span: impl Fn(&Ast) -> TSpan) {
         self.hir
             .types
             .unify(a, b, self.generics, self.compiler, || ModuleSpan {
@@ -561,7 +561,7 @@ impl<H: Hooks> Ctx<'_, H> {
         &mut self,
         a: TypeInfoOrIdx,
         b: TypeInfoOrIdx,
-        span: impl FnOnce(&Ast) -> TSpan,
+        span: impl Fn(&Ast) -> TSpan,
     ) {
         match (a, b) {
             (TypeInfoOrIdx::TypeInfo(a), TypeInfoOrIdx::TypeInfo(b)) => {

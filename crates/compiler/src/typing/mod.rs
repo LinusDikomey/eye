@@ -428,9 +428,9 @@ impl TypeTable {
     pub fn compatible_with_type(
         &self,
         types: &Types,
-        info: TypeInfo,
+        info: TypeInfoOrIdx,
         ty: Type,
-        on_generic_selected: &mut impl FnMut(u8, TypeInfo) -> bool,
+        on_generic_selected: &mut impl FnMut(u8, TypeInfoOrIdx) -> bool,
     ) -> Result<bool, InvalidTypeError> {
         let full = types.lookup(ty);
         if let TypeFull::Generic(i) = full {
@@ -441,7 +441,7 @@ impl TypeTable {
             return Ok(true);
         }
         #[allow(unused)]
-        Ok(match info {
+        Ok(match self.get_info_or_idx(info) {
             TypeInfo::Known(Type::Invalid) => return Err(InvalidTypeError),
             TypeInfo::UnknownConst => matches!(types.lookup(ty), TypeFull::Const(_)),
             TypeInfo::Known(known) => known.is_same_as(ty)?,
@@ -456,7 +456,7 @@ impl TypeTable {
                     return Ok(false);
                 }
                 for (v, &ty) in generics.iter().zip(type_generics) {
-                    if !self.compatible_with_type(types, self[v], ty, on_generic_selected)? {
+                    if !self.compatible_with_type(types, v.into(), ty, on_generic_selected)? {
                         return Ok(false);
                     }
                 }
@@ -488,7 +488,7 @@ impl TypeTable {
                             .chain(type_named_members.iter().map(|(_, ty)| ty)),
                     )
                 {
-                    if !self.compatible_with_type(types, self[v], ty, on_generic_selected)? {
+                    if !self.compatible_with_type(types, v.into(), ty, on_generic_selected)? {
                         return Ok(false);
                     }
                 }
@@ -1571,6 +1571,9 @@ impl TypeTable {
                         );
                         self.types[idx.0 as usize] = TypeInfoOrIdx::TypeInfo(TypeInfo::INVALID);
                     }
+                    // TODO: accepts bounds with multiple candidates (i.e. integer/float)
+                    // which may lead to unsatisfied traits during hir lowering later. This will
+                    // probably be fixed by integrating literals into the trait system in the future
                     Ok(Some(instance)) => {
                         let span = || ModuleSpan { module, span };
                         match instance {
@@ -1581,42 +1584,7 @@ impl TypeTable {
                                 self.unify(idx, self_idx, function_generics, compiler, span)
                             }
                         }
-                    } // TODO: reimplement retry properly, maybe inside unify_bound_with_info
-                      // Ok(traits::Candidates::Multiple) => {
-                      //     let name = checked_trait.name.clone();
-                      //     let retry_with = match info {
-                      //         TypeInfo::Integer => Some(Primitive::I32.into()),
-                      //         TypeInfo::Float => Some(Primitive::F32.into()),
-                      //         _ => None,
-                      //     };
-                      //     let new_candidate = retry_with.and_then(|new_info| {
-                      //         todo!("retrying with more concrete type")
-                      //         // let new_candidates = traits::get_impl_candidates(
-                      //         //     compiler,
-                      //         //     &bound,
-                      //         //     new_info,
-                      //         //     &mut self,
-                      //         //     function_generics,
-                      //         // );
-                      //         // if let traits::Candidates::Unique { instance: _ } = new_candidates {
-                      //         //     Some(new_info)
-                      //         // } else {
-                      //         //     None
-                      //         // }
-                      //     });
-                      //     if let Some(new_info) = new_candidate {
-                      //         self.replace(idx, new_info);
-                      //     } else {
-                      //         compiler.errors.emit(
-                      //             module,
-                      //             Error::TypeAnnotationNeeded {
-                      //                 bound: name, // TODO: should also show generics here
-                      //             }
-                      //             .at_span(span),
-                      //         );
-                      //         self.types[idx.0 as usize] = TypeInfoOrIdx::TypeInfo(TypeInfo::INVALID);
-                      //     }
-                      // }
+                    }
                 }
             }
         }
@@ -1889,7 +1857,7 @@ impl TypeTable {
             bound.generics.iter().map(TypeInfoOrIdx::Idx),
             |impl_ty, ty, types, instance| match self.compatible_with_type(
                 types,
-                self.get_info_or_idx(ty),
+                ty,
                 impl_ty,
                 &mut |i, info| match &mut instance[usize::from(i)] {
                     Some(_existing) => {
@@ -1899,7 +1867,7 @@ impl TypeTable {
                         true
                     }
                     val @ None => {
-                        *val = Some(TypeInfoOrIdx::TypeInfo(info));
+                        *val = Some(info);
                         true
                     }
                 },
@@ -1921,9 +1889,11 @@ impl TypeTable {
             traits::Candidates::Unique(selected) => {
                 let impl_generics = self.add_multiple_info_or_idx(selected.impl_generics);
                 for (var, &ty) in bound.generics.iter().zip(selected.trait_instance) {
-                    let (var, _) = self.find_shorten(var);
                     let ty = self.from_type_instance(&compiler.types, ty, impl_generics);
-                    self.replace(var, ty);
+                    let ty = self.add_info_or_idx(ty);
+                    if !self.try_unify(var, ty, function_generics, compiler) {
+                        return Ok(None);
+                    }
                 }
                 Ok(Some(self.from_type_instance(
                     &compiler.types,
