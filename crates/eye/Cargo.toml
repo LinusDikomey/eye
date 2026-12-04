@@ -11,7 +11,7 @@ default = [
 llvm-backend = ["dep:ir-backend-llvm"]
 fast-backend = ["dep:ir-backend-fast"]
 lsp = ["dep:eye-lsp"]
-format = ["dep:format"]
+format = ["dep:format", "dep:diff"]
 
 [dependencies]
 compiler.workspace = true
@@ -27,7 +27,7 @@ color-format.workspace = true
 
 clap = { version = "4.4.13", features = ["derive"] }
 pathdiff = "0.2.1"
-diff = "0.1.13"
+diff = { version = "0.1.13", optional = true }
 
 # backends
 ir-backend-llvm = { path = "../ir-backend-llvm", optional = true }

@@ -7,5 +7,4 @@ edition = "2024"
 parser.workspace = true
 error.workspace = true
 dmap.workspace = true
-id.workspace = true
 tracing.workspace = true

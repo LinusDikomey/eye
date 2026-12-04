@@ -45,7 +45,7 @@
           buildFeatures = ["lsp" "format"];
           src = pkgs.lib.cleanSource ./.;
           nativeBuildInputs = with pkgs; [
-            llvmPackages_21.llvm
+            llvmPackages_22.llvm
             libxml2
           ];
           env.EYE_DEFAULT_STD = "${placeholder "out"}/lib/std";
