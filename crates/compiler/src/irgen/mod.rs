@@ -893,19 +893,20 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
             let cond = lower(ctx, cond)?;
             let body_block = ctx.builder.create_block();
             let after_block = ctx.builder.create_block();
-            ctx.control_flow_stack.push(ControlFlowEntry {
-                loop_begin: cond_block,
-                loop_after: after_block,
-            });
             ctx.builder.append(cf.Branch(
                 cond,
                 BlockTarget::new(body_block),
                 BlockTarget::new(after_block),
             ));
             ctx.builder.begin_block(body_block, []);
+            ctx.control_flow_stack.push(ControlFlowEntry {
+                loop_begin: cond_block,
+                loop_after: after_block,
+            });
             if lower(ctx, body).is_ok() {
                 ctx.builder.append(cf.Goto(BlockTarget::new(cond_block)));
             }
+            ctx.control_flow_stack.pop();
             ctx.builder.begin_block(after_block, []);
             Ref::UNIT
         }
