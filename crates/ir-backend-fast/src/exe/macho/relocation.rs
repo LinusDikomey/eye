@@ -54,8 +54,8 @@ pub trait RelocationType {
 pub enum RelocationTypeX86_64 {
     Signed = 1,
     Branch = 2,
-    /// signed with -4 addend
-    Signed4 = 8,
+    // /// signed with -4 addend
+    // Signed4 = 8,
 }
 impl RelocationType for RelocationTypeX86_64 {
     fn into_bits(self) -> u8 {

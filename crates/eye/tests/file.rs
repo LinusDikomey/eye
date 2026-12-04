@@ -41,6 +41,7 @@ fn test_compiles(path: &Path) {
 
 fn test_compile_and_run(eye: &Path, optimize: bool, backend: Backend) {
     setup();
+    println!("Running file test {}", eye.display());
     let input = std::fs::read_to_string(eye.with_extension("in")).unwrap_or_default();
     let out = eye.with_extension("out");
     let err = eye.with_extension("err");

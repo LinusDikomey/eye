@@ -3,14 +3,13 @@ use std::iter;
 use error::{Error, span::TSpan};
 
 use crate::{
-    Type,
     check::Hooks,
     compiler::{
         Def, LocalItem, LocalScope, LocalScopeParent, ModuleSpan, ResolvedTypeContent, Signature,
         builtins,
     },
     eval::ConstValueId,
-    hir::{self, Comparison, LValue, Logic, Node, Pattern},
+    hir::{self, Comparison, LValue, Logic, Node, NodeIds, Pattern},
     types::{BaseType, TypeFull, Types},
     typing::{
         Bound, Bounds, LocalOrGlobalInstance, LocalTypeId, LocalTypeIds, NamedMember, OrdinalType,
@@ -795,11 +794,11 @@ impl<'a, H: Hooks> Ctx<'a, H> {
             } => {
                 let iterator_trait = builtins::get_iterator(self.compiler);
                 let option_ty = builtins::get_option(self.compiler);
-                let some_variant_types = self.hir.types.add_multiple([
-                    TypeInfo::from(Primitive::U8),
-                    TypeInfo::Unknown(Bounds::EMPTY),
-                ]);
-                let item_ty = some_variant_types.nth(1).unwrap();
+                let some_variant_types = self
+                    .hir
+                    .types
+                    .add_multiple([TypeInfo::Unknown(Bounds::EMPTY)]);
+                let item_ty = some_variant_types.nth(0).unwrap();
                 let bounds = self.hir.types.add_bounds([Bound {
                     trait_id: iterator_trait,
                     generics: item_ty.into(),
@@ -840,8 +839,9 @@ impl<'a, H: Hooks> Ctx<'a, H> {
                 // TODO: don't hardcode 0 for Some
                 let pat_node = Pattern::EnumVariant {
                     ordinal: OrdinalType::Known(0),
-                    types: some_variant_types.idx,
+                    arg_types: some_variant_types.idx,
                     args: self.hir.add_pattern(pat_item_node).into(),
+                    enum_ty: option_item_ty,
                 };
                 let body_ty = self.hir.types.add_unknown();
                 let mut body_noreturn = false;
@@ -978,25 +978,18 @@ impl<'a, H: Hooks> Ctx<'a, H> {
         );
         match res {
             Ok((variant_index, arg_type_ids)) => {
-                debug_assert_eq!(arg_type_ids.count, args.count + 1);
+                debug_assert_eq!(arg_type_ids.count, args.count);
                 let arg_nodes = self.hir.add_invalid_nodes(arg_type_ids.count);
-                let mut arg_node_iter = arg_nodes.iter();
-                let mut arg_type_iter = arg_type_ids.iter();
-                let ordinal_type = arg_type_iter.next().unwrap();
-                let ordinal_node = match variant_index {
-                    OrdinalType::Known(ordinal) => Node::IntLiteral {
-                        val: ordinal as u128,
-                        ty: ordinal_type,
-                    },
-                    OrdinalType::Inferred(variant) => Node::InferredEnumOrdinal(variant),
-                };
-                self.hir
-                    .modify_node(arg_node_iter.next().unwrap(), ordinal_node);
-                for ((arg, ty), r) in args.into_iter().zip(arg_type_iter).zip(arg_node_iter) {
+                for ((arg, ty), r) in args
+                    .into_iter()
+                    .zip(arg_type_ids.iter())
+                    .zip(arg_nodes.iter())
+                {
                     let arg_node = self.check(arg, scope, ty, return_ty, noreturn);
                     self.hir.modify_node(r, arg_node);
                 }
                 Node::EnumLiteral {
+                    ordinal: variant_index,
                     elems: arg_nodes,
                     elem_types: arg_type_ids,
                     enum_ty: expected,
@@ -1402,17 +1395,17 @@ impl<'a, H: Hooks> Ctx<'a, H> {
             TypeInfo::Instance(BaseType::Invalid, _) => return Node::Invalid,
             TypeInfo::Instance(base, generics) => {
                 return self.instance_type_item_member_access(
-                    base, generics, name, name_span, expected, span,
+                    ty, base, generics, name, name_span, expected, span,
                 );
             }
-            TypeInfo::Known(ty) => {
-                if let TypeFull::Instance(base, generics) = self.compiler.types.lookup(ty) {
+            TypeInfo::Known(known) => {
+                if let TypeFull::Instance(base, generics) = self.compiler.types.lookup(known) {
                     let generics = self
                         .hir
                         .types
                         .add_multiple(generics.iter().map(|&ty| TypeInfo::Known(ty)));
                     return self.instance_type_item_member_access(
-                        base, generics, name, name_span, expected, span,
+                        ty, base, generics, name, name_span, expected, span,
                     );
                 }
             }
@@ -1434,6 +1427,7 @@ impl<'a, H: Hooks> Ctx<'a, H> {
 
     fn instance_type_item_member_access(
         &mut self,
+        enum_ty_id: LocalTypeId,
         base: BaseType,
         generics: LocalTypeIds,
         name: &str,
@@ -1464,23 +1458,17 @@ impl<'a, H: Hooks> Ctx<'a, H> {
         if let ResolvedTypeContent::Enum(def) = &ty.def
             && let Some((_, ordinal, args)) = def.get_by_name(name)
         {
-            let ordinal_ty = type_info_from_variant_count(def.variants.len() as u32);
             let node = if args.is_empty() {
                 self.specify(expected, TypeInfo::Instance(base, generics), span);
-                let ordinal_ty = self.hir.types.add(ordinal_ty);
-                let elem_types = self.hir.types.add_multiple_info_or_idx([ordinal_ty.into()]);
-                let elems = self.hir.add_nodes([Node::IntLiteral {
-                    val: ordinal as u128,
-                    ty: ordinal_ty,
-                }]);
-                Node::TupleLiteral { elems, elem_types }
+                Node::EnumLiteral {
+                    ordinal: OrdinalType::Known(ordinal),
+                    elems: NodeIds::EMPTY,
+                    elem_types: LocalTypeIds::EMPTY,
+                    enum_ty: enum_ty_id,
+                }
             } else {
-                let arg_types = self.hir.types.add_multiple_unknown(args.len() as u32 + 1);
-                let mut arg_type_iter = arg_types.iter();
-                self.hir
-                    .types
-                    .replace(arg_type_iter.next().unwrap(), ordinal_ty);
-                for (r, &ty) in arg_type_iter.zip(args.iter()) {
+                let arg_types = self.hir.types.add_multiple_unknown(args.len() as u32);
+                for (r, &ty) in arg_types.iter().zip(args.iter()) {
                     let ty = self.from_type_instance(ty, generics);
                     self.hir.types.replace(r, ty);
                 }
@@ -1501,24 +1489,5 @@ impl<'a, H: Hooks> Ctx<'a, H> {
         self.emit(Error::NonexistantMember(None).at_span(name_span));
         self.invalidate(expected);
         Node::Invalid
-    }
-}
-
-pub fn type_from_variant_count(count: u32) -> Type {
-    int_primitive_from_variant_count(count).map_or(Type::Unit, Type::from)
-}
-
-pub fn type_info_from_variant_count(count: u32) -> TypeInfo {
-    int_primitive_from_variant_count(count).map_or(TypeInfo::UNIT, |p| {
-        TypeInfo::Instance(p.into(), LocalTypeIds::EMPTY)
-    })
-}
-
-pub fn int_primitive_from_variant_count(count: u32) -> Option<Primitive> {
-    match count {
-        0 | 1 => None,
-        2..=255 => Some(Primitive::U8),
-        256..=65535 => Some(Primitive::U16),
-        _ => Some(Primitive::U32),
     }
 }

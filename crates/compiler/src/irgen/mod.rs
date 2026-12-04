@@ -7,7 +7,7 @@ pub mod types;
 use std::borrow::Cow;
 use std::num::NonZero;
 
-use ir::{BlockId, BlockTarget, Environment, Ref};
+use ir::{BUILTIN, BlockId, BlockTarget, Environment, Ref};
 use parser::ast::{self, ModuleId};
 
 use crate::callconv::CallConv;
@@ -479,41 +479,68 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
             tuple_val
         }
         &Node::EnumLiteral {
+            ordinal,
             elems,
             elem_types,
             enum_ty,
         } => {
             debug_assert_eq!(elems.count, elem_types.count);
+            let variant_count = get_enum_variant_count(ctx.compiler, ctx.hir[enum_ty]);
+
+            let ordinal_ty = types::int_from_variant_count(variant_count);
+
             let ty = ctx.get_hir_type(enum_ty)?;
             let enum_ty = ctx.builder.types.add(ty);
-            let elem_types = ctx.get_multiple_type_ids(elem_types)?;
-            let elem_tuple = ctx.builder.types.add(ir::Type::Tuple(elem_types));
-            let var = ctx.builder.append(mem.Decl(enum_ty, ctx.ptr_ty));
-            for (elem, i) in elems.iter().zip(0..) {
-                let elem_ptr = ctx
-                    .builder
-                    .append(mem.MemberPtr(var, elem_tuple, i, ctx.ptr_ty));
-                let val = lower(ctx, elem)?;
-                ctx.builder.append(mem.Store(elem_ptr, val));
+            let variant_types = ctx.builder.types.add_multiple(
+                std::iter::once(ordinal_ty).chain(elem_types.iter().map(|_| ir::Type::UNIT)),
+            );
+            for (hir_ty, ir_ty) in elem_types.iter().zip(variant_types.iter().skip(1)) {
+                let ty = ctx.get_hir_type(hir_ty)?;
+                ctx.builder.types[ir_ty] = ty;
             }
-            // maybe do this differently, could do it like llvm: insertvalue
-            ctx.builder.append(mem.Load(var, enum_ty))
+            let variant_tuple = ir::Type::Tuple(variant_types);
+            let ordinal_layout =
+                ir::type_layout(ordinal_ty, &ctx.builder.types, ctx.builder.env.primitives());
+            let enum_layout = ir::type_layout(
+                ctx.builder.types[enum_ty],
+                &ctx.builder.types,
+                ctx.builder.env.primitives(),
+            );
+            let ordinal = match ordinal {
+                OrdinalType::Inferred(variant_id) => ctx.hir[variant_id].ordinal,
+                OrdinalType::Known(ordinal) => ordinal,
+            };
+            let ordinal_ty = ctx.builder.types.add(ordinal_ty);
+            let ordinal = ctx.builder.append(arith.Int(ordinal.into(), ordinal_ty));
+            if ordinal_layout.size == enum_layout.size {
+                // enum just consists of the ordinal, emit an integer
+                ordinal
+            } else {
+                // otherwise emit a tuple by creating a stack variable and inserting at the correct
+                // offsets. Maybe there will be a cleaner way to emit this in the future but right
+                // now, inserting the elements by treating the memory as the correct variant type
+                // tuple is the easiest.
+
+                let var = ctx.builder.append(mem.Decl(enum_ty, ctx.ptr_ty));
+
+                let variant_tuple = ctx.builder.types.add(variant_tuple);
+                let mut tuple_val = ctx.builder.append(BUILTIN.Undef(variant_tuple));
+                tuple_val =
+                    ctx.builder
+                        .append(tuple.InsertMember(tuple_val, 0, ordinal, variant_tuple));
+                for (elem, i) in elems.iter().zip(1..) {
+                    let val = lower(ctx, elem)?;
+                    tuple_val =
+                        ctx.builder
+                            .append(tuple.InsertMember(tuple_val, i, val, variant_tuple));
+                }
+                ctx.builder.append(mem.Store(var, tuple_val));
+                ctx.builder.append(mem.Load(var, enum_ty))
+            }
         }
         Node::StringLiteral(str) => {
             let (s, _value_ty) = lower_string_literal(ctx, str);
             s
-        }
-        &Node::InferredEnumOrdinal(variant) => {
-            let variant = &ctx.hir[variant];
-            let ty = ctx.hir[variant.args.iter().next().unwrap()];
-            match ty {
-                Type::Unit => Ref::UNIT,
-                _ => {
-                    let ty = ctx.get_type(ty)?;
-                    let ty = ctx.builder.types.add(ty);
-                    ctx.builder.append(arith.Int(variant.ordinal, ty))
-                }
-            }
         }
         &Node::DeclareWithVal { pattern, val } => {
             let val = lower(ctx, val)?;
@@ -1302,55 +1329,62 @@ fn lower_pattern(
         }
         &Pattern::EnumVariant {
             ordinal,
-            types,
+            arg_types: types,
             args,
+            enum_ty,
         } => {
-            let ir_types = ctx.get_multiple_type_ids(LocalTypeIds {
+            let variant_count = get_enum_variant_count(ctx.compiler, ctx.hir[enum_ty]);
+            let ordinal_ty = types::int_from_variant_count(variant_count);
+            let enum_ty = ctx.get_hir_type(enum_ty)?;
+            let enum_ty = ctx.builder.types.add(enum_ty);
+
+            let arg_types = LocalTypeIds {
                 idx: types,
-                count: args.count + 1,
-            })?;
-            let tuple_ty = ir::Type::Tuple(ir_types);
+                count: args.count,
+            };
+            let ir_enum_tuple_types = ctx.builder.types.add_multiple(
+                std::iter::once(ordinal_ty).chain(arg_types.iter().map(|_| ir::Type::UNIT)),
+            );
+            for (hir_ty, ir_ty) in arg_types.iter().zip(ir_enum_tuple_types.iter().skip(1)) {
+                let ty = ctx.get_hir_type(hir_ty)?;
+                ctx.builder.types[ir_ty] = ty;
+            }
+            let tuple_ty = ir::Type::Tuple(ir_enum_tuple_types);
             // HACK: right now the value is always stored when checking with an enum variant. In
             // Rust, all patterns get passed a pointer to check their value, which would probably
             // be better. Pointer is needed right now to compare ordinal and variants
             // (implicitly casting the types on load)
-            let tuple_ty = ctx.builder.types.add(tuple_ty);
-            let var = ctx.builder.append(mem.Decl(tuple_ty, ctx.ptr_ty));
+            let variant_tuple_ty = ctx.builder.types.add(tuple_ty);
+            let var = ctx.builder.append(mem.Decl(enum_ty, ctx.ptr_ty));
             ctx.builder.append(mem.Store(var, value));
-            let ordinal_ty = LocalTypeId(types);
             let arg_types = LocalTypeIds {
-                idx: types + 1,
+                idx: types,
                 count: args.count,
             };
-            match ctx.hir[ordinal_ty] {
-                Type::Invalid => crash_point!(ctx),
-                Type::Unit => {}
-                ordinal_ty => {
-                    debug_assert!(ordinal_ty.is_int());
-                    let ordinal_ty = ctx.get_type(ordinal_ty)?;
-                    let ordinal_ty = ctx.builder.types.add(ordinal_ty);
-                    let actual_ordinal = ctx.builder.append(mem.Load(var, ordinal_ty));
-                    let ordinal_value = match ordinal {
-                        OrdinalType::Known(val) => val,
-                        OrdinalType::Inferred(variant) => ctx.hir[variant].ordinal,
-                    };
-                    let expected = ctx.builder.append(arith.Int(ordinal_value, ordinal_ty));
-                    let ordinal_matches =
-                        ctx.builder
-                            .append(arith.Eq(actual_ordinal, expected, ctx.i1_ty));
-                    branch_bool(ctx, ordinal_matches);
-                }
+            if !matches!(ordinal_ty, ir::Type::Tuple(elems) if elems.is_empty()) {
+                let ordinal_ty = ctx.builder.types.add(ordinal_ty);
+                let actual_ordinal = ctx.builder.append(mem.Load(var, ordinal_ty));
+                let ordinal_value = match ordinal {
+                    OrdinalType::Known(val) => val,
+                    OrdinalType::Inferred(variant) => ctx.hir[variant].ordinal,
+                };
+                let expected = ctx
+                    .builder
+                    .append(arith.Int(ordinal_value.into(), ordinal_ty));
+                let ordinal_matches =
+                    ctx.builder
+                        .append(arith.Eq(actual_ordinal, expected, ctx.i1_ty));
+                branch_bool(ctx, ordinal_matches);
             }
             if args.count == 0 {
                 return Ok(None);
             }
-            let ir_types_tuple = ctx.builder.types.add(ir::Type::Tuple(ir_types));
             for ((arg, i), ty) in args.iter().zip(1..).zip(arg_types.iter()) {
                 let ty = ctx.get_hir_type(ty)?;
                 let ty = ctx.builder.types.add(ty);
-                let arg_ptr = ctx
-                    .builder
-                    .append(mem.MemberPtr(var, ir_types_tuple, i, ctx.ptr_ty));
+                let arg_ptr =
+                    ctx.builder
+                        .append(mem.MemberPtr(var, variant_tuple_ty, i, ctx.ptr_ty));
                 let arg_value = ctx.builder.append(mem.Load(arg_ptr, ty));
                 lower_pattern(ctx, arg, arg_value, on_mismatch)?;
             }
@@ -1562,4 +1596,22 @@ fn get_elem_types(compiler: &Compiler, tuple_like: Type) -> Box<[Type]> {
             .collect(),
         _ => unreachable!(),
     }
+}
+
+/// Assumes `enum_ty` is an enum type and gets the number of variants
+fn get_enum_variant_count(compiler: &Compiler, enum_ty: Type) -> u32 {
+    // TODO: should this be aware of uninhabited variants and remove them from the variant count?
+    let TypeFull::Instance(base, _) = compiler.types.lookup(enum_ty) else {
+        unreachable!(
+            "expected an enum type but found {:?}",
+            compiler.types.lookup(enum_ty)
+        )
+    };
+    let ResolvedTypeContent::Enum(enum_def) = &compiler.get_base_type_def(base).def else {
+        unreachable!(
+            "expected an enum type but found base type {:?}",
+            compiler.get_base_type_def(base).def
+        )
+    };
+    enum_def.variants.len() as u32
 }

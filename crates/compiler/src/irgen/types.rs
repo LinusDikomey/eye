@@ -190,8 +190,8 @@ pub fn type_from_layout(ir_types: &mut ir::Types, layout: ir::Layout) -> ir::Typ
         16 => ir::Primitive::U128.into(),
         _ => unreachable!(),
     };
-    let base_type_count = layout.size / layout.align.get();
-    let u8_count = layout.size % layout.align.get();
+    let base_type_count = layout.size / layout.align;
+    let u8_count = layout.size % layout.align;
     debug_assert!(
         base_type_count > 0,
         "can't represent a type with larger align than size"

@@ -225,12 +225,14 @@ pub enum Node {
     },
     StringLiteral(Box<str>),
     EnumLiteral {
+        // PERF(size): takes up a lot of space due to padding, could split into
+        // EnumLiteralKnown and EnumLiteralInferred
+        ordinal: OrdinalType,
         // PERF(size): length has to match anyways, could only store it once
         elems: NodeIds,
         elem_types: LocalTypeIds,
         enum_ty: LocalTypeId,
     },
-    InferredEnumOrdinal(VariantId),
     DeclareWithVal {
         pattern: PatternId,
         val: NodeId,
@@ -448,9 +450,10 @@ pub enum Pattern {
     },
     EnumVariant {
         ordinal: OrdinalType,
-        /// always one more than args because it contains the ordinal type first
-        types: u32,
+        /// Points into types, always the same number of types as args.
+        arg_types: u32,
         args: PatternIds,
+        enum_ty: LocalTypeId,
     },
 }
 

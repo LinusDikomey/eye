@@ -1,6 +1,6 @@
 use crate::check::Hooks;
 use crate::types::{BaseType, BuiltinType};
-use crate::typing::{LocalOrGlobalInstance, NamedMembers};
+use crate::typing::{LocalOrGlobalInstance, NamedMembers, OrdinalType};
 use crate::{InvalidTypeError, ModuleSpan, Type};
 use crate::{
     compiler::{LocalScope, ResolvedStructDef, ResolvedTypeContent, builtins},
@@ -240,16 +240,16 @@ impl<'a, H: Hooks> Ctx<'a, H> {
             TypeInfo::EnumVariantItem {
                 enum_type,
                 generics,
-                ordinal: variant,
+                ordinal,
                 arg_types,
             } => {
                 self.specify(expected, TypeInfo::Instance(enum_type, generics), |ast| {
                     ast[expr].span(ast)
                 });
-                if call.args.count + 1 != arg_types.count {
+                if call.args.count != arg_types.count {
                     self.emit(
                         Error::InvalidArgCount {
-                            expected: arg_types.count - 1,
+                            expected: arg_types.count,
                             varargs: false,
                             found: arg_types.count,
                         }
@@ -259,23 +259,15 @@ impl<'a, H: Hooks> Ctx<'a, H> {
                     return Node::Invalid;
                 }
                 let elems = self.hir.add_invalid_nodes(arg_types.count);
-                let mut elem_iter = elems.iter();
-                let mut arg_type_iter = arg_types.iter();
-                self.hir.modify_node(
-                    elem_iter.next().unwrap(),
-                    Node::IntLiteral {
-                        val: variant as _,
-                        ty: arg_type_iter.next().unwrap(),
-                    },
-                );
-                for ((r, arg), ty) in elem_iter.zip(call.args).zip(arg_types.iter()) {
+                for ((r, arg), ty) in elems.iter().zip(call.args).zip(arg_types.iter()) {
                     let node = self.check(arg, scope, ty, return_ty, noreturn);
                     self.hir.modify_node(r, node);
                 }
                 return Node::EnumLiteral {
+                    ordinal: OrdinalType::Known(ordinal),
                     elems,
                     elem_types: arg_types,
-                    enum_ty: called_ty,
+                    enum_ty: expected,
                 };
             }
             TypeInfo::TraitMethodItem {

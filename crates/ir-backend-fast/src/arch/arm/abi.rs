@@ -449,6 +449,7 @@ fn insert(
 enum Storage {
     Registers([Reg; 2]),
     Hfa([Reg; 4]),
+    #[allow(unused)] // TODO: clean up when stack storage is used
     Stack(u32),
 }
 

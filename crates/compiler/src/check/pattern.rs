@@ -148,14 +148,12 @@ pub fn check<H: Hooks>(
             );
             match res {
                 Ok((ordinal, arg_types)) => {
-                    debug_assert_eq!(arg_types.count, args.count + 1);
+                    debug_assert_eq!(arg_types.count, args.count);
                     let arg_patterns = ctx.hir.add_invalid_patterns(args.count);
                     let mut arg_exhaustions = exhaustion
                         .enum_variant(name, args.count)
                         .map(|args| args.iter_mut());
-                    for ((arg_ty, arg), r) in
-                        arg_types.iter().skip(1).zip(args).zip(arg_patterns.iter())
-                    {
+                    for ((arg_ty, arg), r) in arg_types.iter().zip(args).zip(arg_patterns.iter()) {
                         let arg_exhaustion =
                             arg_exhaustions.as_mut().map(|args| args.next().unwrap());
                         let mut full_exhaustion = Exhaustion::Full;
@@ -165,8 +163,9 @@ pub fn check<H: Hooks>(
                     }
                     Pattern::EnumVariant {
                         ordinal,
-                        types: arg_types.idx,
+                        arg_types: arg_types.idx,
                         args: arg_patterns,
+                        enum_ty: expected,
                     }
                 }
                 Err(err) => {

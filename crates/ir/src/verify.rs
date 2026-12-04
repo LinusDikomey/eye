@@ -131,7 +131,7 @@ pub fn function_body(env: &Environment, ir: &FunctionIr, types: &Types, function
                         let (tuple, index, value): (Ref, u32, Ref) = ir.typed_args(&inst);
                         let tuple_ty = types[ir.get_ref_ty(tuple)];
                         let Type::Tuple(elems) = tuple_ty else {
-                            panic!("Tuple type expected for argument of tuple.MemberValue");
+                            panic!("Tuple type expected for argument of tuple.InsertMember");
                         };
                         assert!(
                             index < elems.count,

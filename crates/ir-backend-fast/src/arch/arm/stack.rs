@@ -15,6 +15,7 @@ use crate::{
 
 pub struct StackFrameHandling {
     pub arm: ModuleOf<Arm>,
+    #[allow(unused)] // TODO: clean up unused when it's used
     pub abi: &'static dyn Abi<Arm>,
 }
 impl fmt::Debug for StackFrameHandling {

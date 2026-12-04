@@ -1,6 +1,5 @@
 use crate::{
     Compiler, InvalidTypeError, Type,
-    check::expr::type_from_variant_count,
     compiler::{Generics, ResolvedTypeContent},
     types::BaseType,
     typing::{Bounds, LocalOrGlobalInstance, LocalTypeIds, TypeInfoOrIdx},
@@ -216,15 +215,6 @@ pub fn local_enum_with_instance<'a>(
         return false;
     };
     let variants = &types.enums[enum_id.idx()];
-    if let Some(&first_variant) = variants.variants.first() {
-        let ordinal_type = types[first_variant].args.iter().next().unwrap();
-        debug_assert!(matches!(
-            types.types[ordinal_type.idx()],
-            TypeInfoOrIdx::TypeInfo(_)
-        ));
-        types.types[ordinal_type.idx()] =
-            TypeInfo::Known(type_from_variant_count(def.variants.len() as _)).into();
-    }
     // iterate by index because we need to borrow types mutably during the loop
     for variant_index in 0..variants.variants.len() {
         let variant = types.enums[enum_id.idx()].variants[variant_index];
@@ -236,10 +226,10 @@ pub fn local_enum_with_instance<'a>(
         };
         variant.ordinal = declared_ordinal;
         // add one because the inferred enum args contain the ordinal type
-        if variant.args.count != declared_args.len() as u32 + 1 {
+        if variant.args.count != declared_args.len() as u32 {
             return false;
         }
-        for (arg, &declared_arg) in variant.args.iter().skip(1).zip(declared_args) {
+        for (arg, &declared_arg) in variant.args.iter().zip(declared_args) {
             if types
                 .try_specify_type_instance(arg, declared_arg, instance, function_generics, compiler)
                 .is_err()

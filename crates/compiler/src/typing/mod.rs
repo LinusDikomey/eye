@@ -17,10 +17,7 @@ mod unify;
 
 use crate::{
     Compiler, InvalidTypeError, Type,
-    check::{
-        expr::{type_from_variant_count, type_info_from_variant_count},
-        traits,
-    },
+    check::traits,
     compiler::{
         Def, Generics, Instance, ModuleSpan, ResolvedEnumDef, ResolvedTypeContent, ResolvedTypeDef,
         builtins,
@@ -144,29 +141,8 @@ impl TypeTable {
         name: Box<str>,
         args: LocalTypeIds,
     ) -> VariantId {
-        debug_assert!(args.count != 0, "enum args should contain ordinal type");
-        debug_assert!(
-            matches!(
-                self.types[args.idx as usize],
-                TypeInfoOrIdx::TypeInfo(TypeInfo::Unknown(bounds)) if bounds.is_empty()
-            ),
-            "ordinal should not be filled in yet"
-        );
         let variants = &mut self.enums[id.idx()].variants;
-        if let Some(&first) = variants.first() {
-            let ordinal_ty = type_info_from_variant_count((variants.len() + 1) as u32);
-            let idx = self.variants[first.0 as usize].args.idx;
-            // update the ordinal type because it could have changed with the increased variant
-            // count
-            self.types[idx as usize] = TypeInfoOrIdx::TypeInfo(ordinal_ty);
-            // make the ordinal type of the new variant point to the type
-            self.types[args.iter().next().unwrap().idx()] = TypeInfoOrIdx::Idx(LocalTypeId(idx));
-        } else {
-            // we are adding the first variant so we can fill in the ordinal type into the first
-            // arg (as unit for now since only one variant is present)
-            self.types[args.idx as usize] = TypeInfoOrIdx::TypeInfo(TypeInfo::UNIT);
-        }
-        let ordinal = variants.len() as u64;
+        let ordinal = variants.len() as u32;
         let variant_id = VariantId(self.variants.len() as _);
         self.variants.push(InferredEnumVariant {
             name,
@@ -818,13 +794,8 @@ impl TypeTable {
                         found: arg_count,
                     })));
                 }
-                let arg_type_ids = self.add_multiple_unknown(arg_types.len() as u32 + 1);
-                let mut arg_type_iter = arg_type_ids.iter();
-                self.replace(
-                    arg_type_iter.next().unwrap(),
-                    type_info_from_variant_count(enum_.variants.len() as u32),
-                );
-                for (r, &ty) in arg_type_iter.zip(arg_types.iter()) {
+                let arg_type_ids = self.add_multiple_unknown(arg_types.len() as u32);
+                for (r, &ty) in arg_type_ids.iter().zip(arg_types.iter()) {
                     let ty = self.from_type_instance(&compiler.types, ty, generics);
                     self.replace(r, ty);
                 }
@@ -844,13 +815,13 @@ impl TypeTable {
                     let arg_types = self[variant].args;
                     return Ok((OrdinalType::Inferred(variant), arg_types));
                 } else {
-                    let arg_types = self.add_multiple_unknown(arg_count + 1);
+                    let arg_types = self.add_multiple_unknown(arg_count);
                     let variant = self.append_enum_variant(id, name.into(), arg_types);
                     return Ok((OrdinalType::Inferred(variant), arg_types));
                 }
             }
             TypeInfo::Unknown(bounds) if bounds.is_empty() => {
-                let arg_types = self.add_multiple_unknown(arg_count + 1);
+                let arg_types = self.add_multiple_unknown(arg_count);
                 let enum_id = self.add_enum_type();
                 let variant = self.append_enum_variant(enum_id, name.into(), arg_types);
                 self.replace(idx, TypeInfo::Enum(enum_id));
@@ -1362,7 +1333,6 @@ impl TypeTable {
                     let ordinal = variant.ordinal;
                     let params = variant
                         .args
-                        .skip(1) // skip the ordinal type
                         .iter()
                         .map(|param| self.intern_var(compiler, module, param, buf))
                         .collect();
@@ -2195,7 +2165,7 @@ pub enum TypeInfo {
     EnumVariantItem {
         enum_type: BaseType,
         generics: LocalTypeIds,
-        ordinal: u64,
+        ordinal: u32,
         /// always includes the ordinal type as its' first type
         arg_types: LocalTypeIds,
     },
@@ -2370,14 +2340,14 @@ pub struct InferredEnum {
 #[derive(Debug, Clone)]
 pub struct InferredEnumVariant {
     pub name: Box<str>,
-    pub ordinal: u64,
+    pub ordinal: u32,
     pub args: LocalTypeIds,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum OrdinalType {
     Inferred(VariantId),
-    Known(u64),
+    Known(u32),
 }
 
 impl Compiler {
@@ -2451,10 +2421,7 @@ impl Compiler {
                                     })
                                 })
                                 .count() as u32;
-                            let ordinal_layout = self.resolved_layout(
-                                type_from_variant_count(variant_count),
-                                Instance::EMPTY,
-                            )?;
+                            let ordinal_layout = layout_from_variant_count(variant_count);
                             let mut layout = ordinal_layout;
                             for (_, _, args) in &def.variants {
                                 if args.iter().any(|&arg| {
@@ -2490,5 +2457,23 @@ impl Compiler {
                 TypeFull::FunctionItem { .. } | TypeFull::Const(_) => Layout::EMPTY,
             },
         })
+    }
+}
+
+pub fn layout_from_variant_count(variant_count: u32) -> Layout {
+    match variant_count {
+        0 | 1 => Layout::EMPTY,
+        2..=255 => Layout {
+            size: 1,
+            alignment: 1,
+        },
+        256..=65535 => Layout {
+            size: 2,
+            alignment: 2,
+        },
+        _ => Layout {
+            size: 4,
+            alignment: 4,
+        },
     }
 }

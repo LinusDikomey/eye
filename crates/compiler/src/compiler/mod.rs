@@ -1320,7 +1320,7 @@ impl Compiler {
                     "{}.{}@{}.",
                     self.module_path(trait_id.0),
                     self.get_trait_name(trait_id.0, trait_id.1),
-                    &self.display_type(impl_.impl_ty, &impl_.generics)
+                    self.display_type(impl_.impl_ty, &impl_.generics)
                 )
             }
         };
@@ -1781,10 +1781,7 @@ impl Signature {
                 return Ok(false);
             }
         }
-        if !self.return_type.is_same_as(return_ty)? {
-            return Ok(false);
-        }
-        Ok(true)
+        self.return_type.is_same_as(return_ty)
     }
 
     /// used for checking if a function in a trait impl is compatible with a base type.
@@ -2117,10 +2114,10 @@ pub enum ResolvedPrimitive {
 #[derive(Debug, Clone)]
 pub struct ResolvedEnumDef {
     // TODO: pull variant out into struct
-    pub variants: Box<[(Box<str>, u64, Box<[Type]>)]>,
+    pub variants: Box<[(Box<str>, u32, Box<[Type]>)]>,
 }
 impl ResolvedEnumDef {
-    pub fn get_by_name(&self, name: &str) -> Option<(&str, u64, &[Type])> {
+    pub fn get_by_name(&self, name: &str) -> Option<(&str, u32, &[Type])> {
         self.variants
             .iter()
             .find_map(|(variant_name, ordinal, args)| {

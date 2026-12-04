@@ -10,7 +10,7 @@ use crate::{
         Arithmetic, CastType, Comparison, Hir, LValue, LValueId, Logic, Node, NodeId, Pattern,
         PatternId, PatternIds, TypeProperty,
     },
-    typing::{LocalTypeId, LocalTypeIds},
+    typing::{LocalTypeIds, OrdinalType},
 };
 
 pub struct HirDisplay<'a> {
@@ -85,24 +85,28 @@ impl<'a> fmt::Display for HirDisplay<'a> {
                 cwrite!(f, ")")?;
             }
             &Node::EnumLiteral {
+                ordinal,
                 elems,
                 elem_types,
                 enum_ty,
             } => {
-                cwrite!(f, "(#b<enum-literal>")?;
-                for (i, (elem, ty)) in elems.iter().zip(elem_types.iter()).enumerate() {
-                    if i != 0 {
-                        cwrite!(f, " ")?;
+                cwrite!(f, "(#b<enum-literal> ")?;
+                match ordinal {
+                    OrdinalType::Inferred(id) => {
+                        cwrite!(f, "{}{}", '#', id.0)?;
                     }
+                    OrdinalType::Known(value) => {
+                        cwrite!(f, "#y<~{value}>")?;
+                    }
+                }
+                for (elem, ty) in elems.iter().zip(elem_types.iter()) {
+                    cwrite!(f, " ")?;
                     cwrite!(f, "{}: {}", display(elem), display_ty(hir[ty]))?;
                 }
                 cwrite!(f, "): {}", display_ty(hir[enum_ty]))?;
             }
             Node::StringLiteral(s) => {
                 cwrite!(f, "(#b<string> {s:?})")?;
-            }
-            Node::InferredEnumOrdinal(id) => {
-                cwrite!(f, "(#b<enum-ordinal> {}{})", "#", id.0)?;
             }
             &Node::DeclareWithVal { pattern, val } => {
                 cwrite!(
@@ -521,17 +525,14 @@ impl<'a> fmt::Display for PatternDisplay<'a> {
             }
             &Pattern::EnumVariant {
                 ordinal,
-                types: enum_types,
+                arg_types: enum_types,
                 args,
+                enum_ty,
             } => {
-                cwrite!(
-                    f,
-                    "(#b<enum-variant> #y<{ordinal:?}>: {}",
-                    display_ty(hir[LocalTypeId(enum_types)]),
-                )?;
+                cwrite!(f, "(#b<enum-variant> #y<{ordinal:?}>",)?;
                 for (arg, ty) in args.iter().zip(
                     LocalTypeIds {
-                        idx: enum_types + 1,
+                        idx: enum_types,
                         count: args.count,
                     }
                     .iter(),
@@ -543,7 +544,7 @@ impl<'a> fmt::Display for PatternDisplay<'a> {
                         display_ty(hir[ty]),
                     )?;
                 }
-                cwrite!(f, ")")
+                cwrite!(f, "): {}", display_ty(hir[enum_ty]))
             }
         }
     }
