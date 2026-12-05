@@ -362,6 +362,9 @@ pub fn enable_tracing(args: &args::Args) {
                 event: &tracing::Event<'_>,
                 _cx: &tracing_subscriber::layer::Context<'_, S>,
             ) -> bool {
+                if event.metadata().is_span() {
+                    return true;
+                }
                 let mut matched = None;
                 struct StringVisitor<'a> {
                     allowed: &'a HashSet<Box<str>>,
@@ -395,19 +398,22 @@ pub fn enable_tracing(args: &args::Args) {
         if args.debug.iter().any(|s| &**s == "all") {
             env_filter = EnvFilter::new("debug")
         } else {
-            env_filter = EnvFilter::new("info");
+            env_filter = EnvFilter::new("off");
             for flag in &args.debug {
                 env_filter = env_filter.add_directive(format!("{flag}=debug").parse().unwrap());
             }
         };
-        let subscriber = tracing_subscriber::registry().with(env_filter);
-        let fmt_layer = tracing_subscriber::fmt::layer().without_time();
+        let subscriber = tracing_subscriber::registry();
+        let fmt_layer = tracing_subscriber::fmt::layer()
+            .without_time()
+            .with_filter(env_filter);
 
         if !args.debug_functions.is_empty() {
             subscriber
                 .with(fmt_layer.with_filter(FunctionFilter {
                     allowed: args.debug_functions.iter().cloned().collect(),
                 }))
+                .with(tracing_error::ErrorLayer::default())
                 .init();
         } else {
             subscriber

@@ -1,8 +1,8 @@
 use dmap::DHashSet;
 
 use crate::{
-    Argument, BlockGraph, BlockTarget, Environment, Function, FunctionIr, ModuleId, Primitive, Ref,
-    Type, TypeId, Types,
+    Argument, BlockGraph, BlockTarget, Environment, Function, FunctionIr, ModuleId, Parameter,
+    Primitive, Ref, Type, TypeId, Types,
     dialect::{Mem, Tuple},
     mc::UnknownRegister,
 };
@@ -61,7 +61,35 @@ pub fn function_body(env: &Environment, ir: &FunctionIr, types: &Types, function
             )
             .entered();
             accounted_refs.insert(r);
-            for arg in ir.args_iter(inst, env) {
+            let def = &env[inst.function];
+            let mut expected_params = def
+                .params()
+                .iter()
+                .copied()
+                .chain(def.varargs().into_iter().flat_map(std::iter::repeat));
+            for (i, arg) in ir.args_iter(inst, env).enumerate() {
+                let Some(mut expected) = expected_params.next() else {
+                    panic!("too many parameters to instruction")
+                };
+                if expected == Parameter::Int32 {
+                    // arguments are always treated as Int, it only matters for storage
+                    expected = Parameter::Int;
+                }
+                if let Parameter::RefOf(ty) = expected {
+                    let Argument::Ref(arg) = arg else {
+                        panic!("expected a Ref at argument {i}");
+                    };
+                    assert!(
+                        types.are_equal_separate_tables(ir.get_ref_ty(arg), def.types(), ty),
+                        "Type mismatch when calling instruction"
+                    );
+                } else {
+                    assert_eq!(
+                        arg.parameter_ty(),
+                        expected,
+                        "Wrong parameter type at argument {i}"
+                    );
+                }
                 match arg {
                     Argument::Ref(arg) => {
                         if let Some(i) = arg.into_ref() {
@@ -89,6 +117,9 @@ pub fn function_body(env: &Environment, ir: &FunctionIr, types: &Types, function
                     }
                     _ => {}
                 }
+            }
+            if def.varargs().is_none() && expected_params.next().is_some() {
+                panic!("not enough parameterss to instruction");
             }
             let assert_ptr_ty = |ty: TypeId, name: &str| {
                 let ty = types[ty];

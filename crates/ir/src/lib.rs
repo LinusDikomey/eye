@@ -596,6 +596,21 @@ impl Types {
                 _ => false,
             }
     }
+
+    pub fn are_equal_separate_tables(&self, a: TypeId, b_table: &Self, b: TypeId) -> bool {
+        a == b
+            || match (self[a], b_table[b]) {
+                (Type::Primitive(a), Type::Primitive(b)) => a == b,
+                (Type::Array(a, a_len), Type::Array(b, b_len)) if a_len == b_len => {
+                    self.are_equal_separate_tables(a, b_table, b)
+                }
+                (Type::Tuple(a), Type::Tuple(b)) if a.count == b.count => a
+                    .iter()
+                    .zip(b.iter())
+                    .all(|(a, b)| self.are_equal_separate_tables(a, b_table, b)),
+                _ => false,
+            }
+    }
 }
 impl Index<TypeId> for Types {
     type Output = Type;

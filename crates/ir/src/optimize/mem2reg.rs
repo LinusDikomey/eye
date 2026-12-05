@@ -1,5 +1,5 @@
 use core::fmt;
-use std::collections::VecDeque;
+use std::collections::{VecDeque, hash_map::Entry};
 
 use dmap::{DHashMap, DHashSet};
 
@@ -35,7 +35,6 @@ impl FunctionPass for Mem2Reg {
         _: &mut (),
     ) -> (FunctionIr, Option<Types>) {
         let Self { mem } = *self;
-        let mut can_alias = Bitmap::new(ir.inst_count() as usize);
         let mut variables = dmap::new();
 
         let block_bodies: Box<[Refs]> = ir
@@ -43,33 +42,18 @@ impl FunctionPass for Mem2Reg {
             .map(|block| {
                 for (r, inst) in ir.get_block(block) {
                     if let Some(inst) = inst.as_module(mem) {
-                        match inst.op() {
-                            Mem::Decl => {
-                                let [Argument::TypeId(ty)] = ir.args_n(&inst) else {
-                                    unreachable!()
-                                };
-                                variables.insert(r, (dmap::new_set(), ty));
-                                continue;
-                            }
-                            Mem::Load => continue,
-                            Mem::Store => {
-                                let [Argument::Ref(_ptr), Argument::Ref(value)] = ir.args_n(&inst)
-                                else {
-                                    unreachable!()
-                                };
-                                if value.is_ref() {
-                                    can_alias.set(value.idx(), true);
-                                }
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
-                    for arg in ir.args_iter(inst, env) {
-                        if let Argument::Ref(r) = arg
-                            && r.is_ref()
-                        {
-                            can_alias.set(r.idx(), true);
+                        if let Mem::Decl = inst.op() {
+                            let [Argument::TypeId(ty)] = ir.args_n(&inst) else {
+                                unreachable!()
+                            };
+                            variables.insert(
+                                r,
+                                Variable {
+                                    blocks_containing_store: dmap::new_set(),
+                                    declared_ty: ty,
+                                    used_ty: None,
+                                },
+                            );
                         }
                     }
                 }
@@ -77,30 +61,63 @@ impl FunctionPass for Mem2Reg {
             })
             .collect();
 
-        // any variables that can alias will not be removed by mem2reg
-        variables.retain(|v, _| !can_alias.get(v.idx()));
-
-        // track all blocks containing stores to each variable
+        // Track all blocks containing stores to each variable.
+        // Also check for aliasing variables, mismatched type accessses and drop them from the
+        // elligible variables
         for block in ir.block_ids() {
             for (_, inst) in ir.get_block(block) {
                 if let Some(inst) = inst.as_module(mem)
                     && inst.op() == Mem::Store
                 {
-                    let [Argument::Ref(ptr), Argument::Ref(_value)] = ir.args_n(&inst) else {
-                        unreachable!()
-                    };
-                    if let Some((blocks, _)) = variables.get_mut(&ptr) {
-                        blocks.insert(block);
+                    match inst.op() {
+                        Mem::Decl => continue,
+                        Mem::Load => {
+                            let ptr: Ref = ir.typed_args(&inst);
+                            if let Entry::Occupied(mut var) = variables.entry(ptr)
+                                && !var.get_mut().add_used_type(types, inst.ty())
+                            {
+                                var.remove();
+                            }
+                            continue;
+                        }
+                        Mem::Store => {
+                            let [Argument::Ref(ptr), Argument::Ref(value)] = ir.args_n(&inst)
+                            else {
+                                unreachable!()
+                            };
+                            if let Entry::Occupied(mut var) = variables.entry(ptr) {
+                                if !var.get_mut().add_used_type(types, inst.ty()) {
+                                    var.remove();
+                                } else {
+                                    var.get_mut().blocks_containing_store.insert(block);
+                                }
+                            }
+                            if value.is_ref() {
+                                // pointer can alias
+                                variables.remove(&value);
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                for arg in ir.args_iter(inst, env) {
+                    if let Argument::Ref(r) = arg
+                        && r.is_ref()
+                    {
+                        // pointer can alias
+                        variables.remove(&r);
                     }
                 }
             }
         }
 
-        for (variable, (blocks, ty)) in &variables {
+        for (variable, var) in &variables {
             tracing::debug!(
                 target: "mem2reg",
-                "Unaliased variable {variable}: {} with stores in {blocks:?}",
-                types.display_type(*ty, env.primitives())
+                "Unaliased variable {variable}: {} with stores in {:?}",
+                types.display_type(var.declared_ty, env.primitives()),
+                var.blocks_containing_store,
             );
         }
 
@@ -111,11 +128,11 @@ impl FunctionPass for Mem2Reg {
         // find block arg positions
         let variables: DHashMap<Ref, (TypeId, DHashSet<BlockId>)> = variables
             .into_iter()
-            .map(|(v, (blocks_containing_store, ty))| {
+            .map(|(v, var)| {
                 let mut result = dmap::new_set();
                 let mut to_consider: VecDeque<BlockId> =
-                    blocks_containing_store.iter().copied().collect();
-                let mut queued: DHashSet<_> = blocks_containing_store;
+                    var.blocks_containing_store.iter().copied().collect();
+                let mut queued: DHashSet<_> = var.blocks_containing_store;
                 while let Some(block) = to_consider.pop_front() {
                     for frontier in block_graph.dominance_frontier(block) {
                         result.insert(frontier);
@@ -125,7 +142,7 @@ impl FunctionPass for Mem2Reg {
                         }
                     }
                 }
-                (v, (ty, result))
+                (v, (var.declared_ty, result))
             })
             .collect();
 
@@ -257,6 +274,25 @@ impl FunctionPass for Mem2Reg {
             }
         }
         (ir.finish_and_compress(env), None)
+    }
+}
+
+struct Variable {
+    blocks_containing_store: DHashSet<BlockId>,
+    declared_ty: TypeId,
+    used_ty: Option<TypeId>,
+}
+impl Variable {
+    /// Add a type that the variable is used as. If the types mismatch, return false
+    #[must_use]
+    fn add_used_type(&mut self, types: &Types, ty: TypeId) -> bool {
+        match self.used_ty {
+            Some(existing) => types.are_equal(existing, ty),
+            None => {
+                self.used_ty = Some(ty);
+                true
+            }
+        }
     }
 }
 
