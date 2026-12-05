@@ -41,20 +41,20 @@ impl FunctionPass for Mem2Reg {
             .block_ids()
             .map(|block| {
                 for (r, inst) in ir.get_block(block) {
-                    if let Some(inst) = inst.as_module(mem) {
-                        if let Mem::Decl = inst.op() {
-                            let [Argument::TypeId(ty)] = ir.args_n(&inst) else {
-                                unreachable!()
-                            };
-                            variables.insert(
-                                r,
-                                Variable {
-                                    blocks_containing_store: dmap::new_set(),
-                                    declared_ty: ty,
-                                    used_ty: None,
-                                },
-                            );
-                        }
+                    if let Some(inst) = inst.as_module(mem)
+                        && let Mem::Decl = inst.op()
+                    {
+                        let [Argument::TypeId(ty)] = ir.args_n(&inst) else {
+                            unreachable!()
+                        };
+                        variables.insert(
+                            r,
+                            Variable {
+                                blocks_containing_store: dmap::new_set(),
+                                declared_ty: ty,
+                                used_ty: None,
+                            },
+                        );
                     }
                 }
                 ir.block_body_refs(block)

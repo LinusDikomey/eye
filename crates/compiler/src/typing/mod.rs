@@ -1266,6 +1266,7 @@ impl TypeTable {
         module: ModuleId,
         var: LocalTypeId,
         buf: &mut Vec<Type>,
+        generic_count: u8,
     ) -> Type {
         let mut idx = var;
         let info = loop {
@@ -1310,7 +1311,7 @@ impl TypeTable {
                 let start = buf.len();
                 buf.reserve(type_generics.count as usize);
                 for i in type_generics.iter() {
-                    let generic = self.intern_var(compiler, module, i, buf);
+                    let generic = self.intern_var(compiler, module, i, buf, generic_count);
                     buf.push(generic);
                 }
                 debug_assert_eq!(buf[start..].len(), type_generics.count as usize);
@@ -1334,7 +1335,7 @@ impl TypeTable {
                     let params = variant
                         .args
                         .iter()
-                        .map(|param| self.intern_var(compiler, module, param, buf))
+                        .map(|param| self.intern_var(compiler, module, param, buf, generic_count))
                         .collect();
                     variants.push((name, ordinal, params));
                 }
@@ -1347,7 +1348,7 @@ impl TypeTable {
                     module,
                     ast::TypeId::MISSING,
                     enum_text.into_boxed_str(),
-                    0,
+                    generic_count,
                     ResolvedTypeDef {
                         def: ResolvedTypeContent::Enum(ResolvedEnumDef {
                             variants: variants.into_boxed_slice(),
@@ -1358,7 +1359,16 @@ impl TypeTable {
                         inherent_trait_impls: DHashMap::default(),
                     },
                 );
-                compiler.types.intern(TypeFull::Instance(base, &[]))
+                let start = buf.len();
+                // enum inherits the function generics
+                buf.extend((0..generic_count).map(|i| compiler.types.intern(TypeFull::Generic(i))));
+                // PERF: maybe it would sense to create this once before interning types and pass it
+                // in, it will most likely be useful for most functions
+                let ty = compiler
+                    .types
+                    .intern(TypeFull::Instance(base, &buf[start..]));
+                buf.truncate(start);
+                ty
             }
             TypeInfo::Tuple {
                 members,
@@ -1367,14 +1377,15 @@ impl TypeTable {
                 let buf_start = buf.len();
                 buf.reserve(members.count as usize);
                 for var in members.iter() {
-                    let member = self.intern_var(compiler, module, var, buf);
+                    let member = self.intern_var(compiler, module, var, buf, generic_count);
                     buf.push(member);
                 }
                 // PERF: also buffer
                 let named_members: Box<[_]> = named_members
                     .iter()
                     .map(|id| {
-                        let named_member = self.intern_var(compiler, module, self[id].ty, buf);
+                        let named_member =
+                            self.intern_var(compiler, module, self[id].ty, buf, generic_count);
                         (self[id].name.clone(), named_member)
                     })
                     .collect();
@@ -1395,15 +1406,16 @@ impl TypeTable {
                 let start = buf.len();
                 buf.reserve(captures.count as usize);
                 for i in captures.iter() {
-                    let capture = self.intern_var(compiler, module, i, buf);
+                    let capture = self.intern_var(compiler, module, i, buf, generic_count);
                     buf.push(capture);
                 }
                 debug_assert_eq!(buf[start..].len(), captures.count as usize);
                 let fields = buf[start..].iter().map(|&ty| ("".into(), ty)).collect();
                 buf.truncate(start);
 
-                let params = self.intern_var(compiler, module, params, buf);
-                let return_type = self.intern_var(compiler, module, return_type, buf);
+                let params = self.intern_var(compiler, module, params, buf, generic_count);
+                let return_type =
+                    self.intern_var(compiler, module, return_type, buf, generic_count);
 
                 let generics = Generics::new(
                     (0..type_generics.count)
@@ -1451,7 +1463,7 @@ impl TypeTable {
                 buf.truncate(start);
                 buf.reserve(type_generics.count as usize);
                 for i in type_generics.iter() {
-                    let generic = self.intern_var(compiler, module, i, buf);
+                    let generic = self.intern_var(compiler, module, i, buf, generic_count);
                     buf.push(generic);
                 }
                 debug_assert_eq!(buf[start..].len(), type_generics.count as usize);
@@ -1469,7 +1481,7 @@ impl TypeTable {
                 let start = buf.len();
                 buf.reserve(generics.count as usize);
                 for generic in generics.iter() {
-                    let generic = self.intern_var(compiler, module, generic, buf);
+                    let generic = self.intern_var(compiler, module, generic, buf, generic_count);
                     buf.push(generic);
                 }
                 debug_assert_eq!(buf.len() - start, generics.count as usize);
@@ -1560,7 +1572,15 @@ impl TypeTable {
         }
         let mut buf = Vec::new();
         let types = (0..self.types.len() as u32)
-            .map(|i| self.intern_var(compiler, module, LocalTypeId(i), &mut buf))
+            .map(|i| {
+                self.intern_var(
+                    compiler,
+                    module,
+                    LocalTypeId(i),
+                    &mut buf,
+                    function_generics.count(),
+                )
+            })
             .collect();
         (types, self.variants.into_boxed_slice())
     }
