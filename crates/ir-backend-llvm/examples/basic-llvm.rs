@@ -16,7 +16,7 @@ fn main() {
 
     println!("{}", env.display_module(module));
 
-    let backend = ir_backend_llvm::Backend::new();
+    let backend = ir_backend_llvm::Backend::new(false);
     backend
         .emit_module(&mut env, module, None, std::path::Path::new("out.o"))
         .expect("Backend failed");

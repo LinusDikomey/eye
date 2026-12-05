@@ -29,6 +29,7 @@ pub struct Backend {
     context: LLVMContextRef,
     attribs: Attribs,
     intrinsics: Intrinsics,
+    optimize: bool,
 }
 
 const NONE: *const i8 = c"".as_ptr().cast();
@@ -39,13 +40,14 @@ fn llvm_bool(b: bool) -> LLVMBool {
     if b { TRUE } else { FALSE }
 }
 impl Backend {
-    pub fn new() -> Self {
+    pub fn new(optimize: bool) -> Self {
         let context = unsafe { llvm::core::LLVMContextCreate() };
         let attribs = Attribs::lookup();
         Self {
             context,
             attribs,
             intrinsics: Intrinsics::lookup(),
+            optimize,
         }
     }
 
@@ -120,7 +122,7 @@ impl Backend {
         );
         let out_cstr = CString::new(out_file.as_os_str().as_encoded_bytes().to_vec())
             .map_err(|_| Error::InvalidOutFile)?;
-        unsafe { emit::emit(llvm_module, target_triple, out_cstr.as_ptr())? };
+        unsafe { emit::emit(llvm_module, target_triple, out_cstr.as_ptr(), self.optimize)? };
 
         Ok(())
     }
@@ -128,7 +130,7 @@ impl Backend {
 
 impl Default for Backend {
     fn default() -> Self {
-        Self::new()
+        Self::new(false)
     }
 }
 

@@ -1,7 +1,13 @@
 use std::{ffi::CStr, ptr};
 
 use llvm::{prelude::LLVMModuleRef, target_machine};
-use llvm_sys as llvm;
+use llvm_sys::{
+    self as llvm,
+    error::LLVMConsumeError,
+    transforms::pass_builder::{
+        LLVMCreatePassBuilderOptions, LLVMDisposePassBuilderOptions, LLVMRunPasses,
+    },
+};
 
 use crate::{Error, NONE};
 
@@ -9,6 +15,7 @@ pub unsafe fn emit(
     module: LLVMModuleRef,
     target_triple: *const i8,
     out_file: *const i8,
+    optimize: bool,
 ) -> Result<(), Error> {
     let mut error = ptr::null_mut();
     let target_machine = unsafe {
@@ -38,6 +45,18 @@ pub unsafe fn emit(
             target_machine::LLVMCodeModel::LLVMCodeModelDefault,
         )
     };
+    if optimize {
+        unsafe {
+            // optimize
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(module, c"default<O3>".as_ptr(), target_machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if !error.is_null() {
+                LLVMConsumeError(error);
+                panic!("LLVM backend optimization failed");
+            }
+        }
+    }
 
     let file_type = target_machine::LLVMCodeGenFileType::LLVMObjectFile;
 

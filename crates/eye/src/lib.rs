@@ -222,7 +222,7 @@ pub fn run(args: args::Args) -> Result<(), MainError> {
                 }
                 #[cfg(feature = "llvm-backend")]
                 Backend::Llvm => {
-                    let backend = ir_backend_llvm::Backend::new();
+                    let backend = ir_backend_llvm::Backend::new(args.optimize);
                     let target = args.target.as_ref().map(|target| {
                         std::ffi::CString::new(target.to_string().as_bytes())
                             .expect("invalid target string")
