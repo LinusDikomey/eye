@@ -1063,7 +1063,7 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
                 TypeProperty::Align => layout.align.get(),
                 TypeProperty::Stride => layout.stride(),
             };
-            let ty = ctx.builder.types.add(ir::Primitive::I64);
+            let ty = ctx.builder.types.add(ir::Primitive::U64);
             ctx.builder.append(arith.Int(value, ty))
         }
         &Node::FunctionItem {
