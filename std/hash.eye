@@ -189,7 +189,6 @@ Map :: struct[K: Hash + Eq, V] {
 
   contains :: fn(this *Map[K, V], key *K) -> bool: this.get(key).is_some()
 
-  # TODO: contains method
   remove :: fn(this *Map[K, V], key *K) -> Option[V] {
     if this.len == 0: ret .None
     h := Hasher.new()
@@ -205,6 +204,7 @@ Map :: struct[K: Hash + Eq, V] {
         .Occupied: {
           if Eq.eq(key^, entry.key) {
             entry.state = .Tombstone
+            this.len -= 1
             ret .Some(entry.value)
           }
         },
