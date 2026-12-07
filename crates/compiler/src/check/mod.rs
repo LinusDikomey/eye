@@ -410,11 +410,21 @@ impl<H: Hooks> Ctx<'_, H> {
         let parsed = self.compiler.get_parsed_module(self.module);
         let symbols = &parsed.symbols;
         for closure in self.checked_closures {
-            let hir = closure.hir.finish_with_types(
+            let mut hir = closure.hir.finish_with_types(
                 hir.clone_types_for_closure(),
                 closure.root,
                 closure.params.iter().map(|(_name, id)| *id).collect(),
             );
+            for (from_ty, to_ty, cast_expr, cast_id) in closure.deferred_casts {
+                let (cast, err) =
+                    cast::check(hir[from_ty], hir[to_ty], self.compiler, self.generics);
+                hir[cast_id].cast_ty = cast;
+                if let Some(err) = err {
+                    self.compiler
+                        .errors
+                        .emit(self.module, err.at_span(self.ast[cast_expr].span(self.ast)));
+                }
+            }
             if put_closures {
                 symbols.function_signatures[closure.id.idx()].start_resolving();
             }

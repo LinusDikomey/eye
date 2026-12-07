@@ -3,13 +3,13 @@ use std::cell::RefCell;
 use crate::{
     check::Hooks,
     compiler::{Generics, LocalScope, LocalScopeParent, VarId},
-    hir::{HIRBuilder, Node},
+    hir::{CastId, HIRBuilder, Node},
     typing::{LocalTypeId, LocalTypeIds, NamedMembers, TypeInfo, TypeInfoOrIdx},
 };
 use error::span::TSpan;
 use indexmap::IndexMap;
 
-use parser::ast::FunctionId;
+use parser::ast::{ExprId, FunctionId};
 
 use super::Ctx;
 
@@ -21,6 +21,8 @@ pub struct CheckedClosure {
     pub params: Box<[(Box<str>, VarId)]>,
     pub param_types: LocalTypeIds,
     pub return_type: LocalTypeId,
+    /// Casts in the closure body. Their CastIds index into the closure's own HIR.
+    pub deferred_casts: Vec<(LocalTypeId, LocalTypeId, ExprId, CastId)>,
 }
 
 impl<'a, H: Hooks> Ctx<'a, H> {
@@ -97,8 +99,9 @@ impl<'a, H: Hooks> Ctx<'a, H> {
         );
 
         let types = std::mem::take(&mut self.hir.types);
-        let (closure_hir, root, captures_param, params) = {
+        let (closure_hir, closure_casts, root, captures_param, params) = {
             let mut outer_hir = std::mem::replace(&mut self.hir, HIRBuilder::new(types));
+            let outer_casts = std::mem::take(&mut self.deferred_casts);
             let outer_vars = RefCell::new(std::mem::take(&mut outer_hir.vars));
 
             let params: Box<[(Box<str>, VarId)]> = param_names
@@ -124,9 +127,10 @@ impl<'a, H: Hooks> Ctx<'a, H> {
             let root = self.check(body, &mut scope, return_type, return_type, &mut false);
 
             let mut inner_hir = std::mem::replace(&mut self.hir, outer_hir);
+            let closure_casts = std::mem::replace(&mut self.deferred_casts, outer_casts);
             self.hir.types = std::mem::take(&mut inner_hir.types);
             self.hir.vars = outer_vars.into_inner();
-            (inner_hir, root, captures_param, params)
+            (inner_hir, closure_casts, root, captures_param, params)
         };
 
         let captures = captures.into_inner();
@@ -194,6 +198,7 @@ impl<'a, H: Hooks> Ctx<'a, H> {
                 params,
                 param_types,
                 return_type,
+                deferred_casts: closure_casts,
             };
             debug_assert_eq!(checked.params.len(), param_types.count as usize);
             self.checked_closures.push(checked);
@@ -229,6 +234,7 @@ impl<'a, H: Hooks> Ctx<'a, H> {
             params: params.collect(),
             param_types,
             return_type,
+            deferred_casts: closure_casts,
         };
         debug_assert_eq!(checked.params.len(), param_types.count as usize);
         self.checked_closures.push(checked);
