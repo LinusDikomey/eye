@@ -31,6 +31,15 @@ Hash :: trait {
     hash :: fn(this *i64, hasher *Hasher): hasher.write(this^ as u64)
   }
 
+  impl _ for str {
+    hash :: fn(this *str, hasher *Hasher) {
+      # PERF: this writes each byte as a u64, hasher should probably get a hash_bytes function
+      for i in range(0, this.len) {
+        hasher.write(root.ptr_add(this.ptr, i)^ as u64)
+      }
+    }
+  }
+
   # TODO: refactor this with variadic generics when possible
   impl[T: Hash, U: Hash] _ for (T, U) {
     hash :: fn(this *(T, U), hasher *Hasher) {
