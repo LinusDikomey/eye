@@ -52,6 +52,13 @@ for_each :: fn[T, I: Iterator[T], U](it I, f fn(T) -> U) {
   }
 }
 
+find :: fn[T, I: Iterator[T], F: Fn[(*T), bool]](it I, predicate F) -> Option[T] {
+  for item in it {
+    if predicate(&item): ret .Some(item)
+  }
+  ret .None
+}
+
 Iterator :: trait[Item] {
   next :: fn(self *Self) -> Option[Item]
 }

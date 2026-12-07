@@ -37,3 +37,4 @@ use root.iter.collect
 use root.iter.sum
 use root.iter.product
 use root.iter.for_each
+use root.iter.find
