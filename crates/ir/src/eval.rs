@@ -7,8 +7,8 @@ use std::{
 use dmap::DHashMap;
 
 use crate::{
-    Argument, BlockId, BlockInfo, BlockTarget, Environment, FunctionId, FunctionIr, GlobalId,
-    ModuleOf, PrimitiveInfo, Ref, Type, TypeId, Types,
+    Argument, BlockGraph, BlockId, BlockInfo, BlockTarget, Environment, FunctionId, FunctionIr,
+    GlobalId, ModuleOf, PrimitiveInfo, Ref, Type, TypeId, Types,
     dialect::Primitive,
     layout::{Layout, type_layout},
     slots::slot_count,
@@ -304,7 +304,9 @@ pub fn eval<E: EvalEnvironment>(
     let dialects = Dialects::get(env.env());
     let mut mem = Mem::new();
 
-    let mut values = Values::new(top_level_ir, top_level_types, dialects.tuple);
+    // PERF: computing block graph here every time is really bad too
+    let block_graph = BlockGraph::calculate(top_level_ir, env.env());
+    let mut values = Values::new(top_level_ir, top_level_types, dialects.tuple, &block_graph);
     let mut current_function: Option<FunctionId> = None;
     for (param, i) in params
         .iter()
@@ -789,7 +791,10 @@ pub fn eval<E: EvalEnvironment>(
                     .collect();
                 if let Some(func_ir) = func.ir() {
                     // PERF: could copy args directly here without allocating
-                    let mut new_values = Values::new(func_ir, &func.types, dialects.tuple);
+                    // PERF: computing block graph here every time is really bad too
+                    let block_graph = BlockGraph::calculate(func_ir, env.env());
+                    let mut new_values =
+                        Values::new(func_ir, &func.types, dialects.tuple, &block_graph);
                     let entry = BlockId::ENTRY;
                     let args_indices = func_ir.get_block_args(entry);
                     for (arg, val) in args_indices.iter().zip(args) {

@@ -41,9 +41,16 @@ pub use environment::Environment;
 pub use layout::{Layout, offset_in_tuple, type_layout, visit_primitives};
 
 pub struct ModuleOf<I>(ModuleId, PhantomData<*const I>);
-impl<I> ModuleOf<I> {
+impl<I: Inst> ModuleOf<I> {
     pub fn id(self) -> ModuleId {
         self.0
+    }
+
+    pub fn id_of(self, arg: I) -> FunctionId {
+        FunctionId {
+            module: self.0,
+            function: arg.id(),
+        }
     }
 }
 impl<I: Inst> Deref for ModuleOf<I> {

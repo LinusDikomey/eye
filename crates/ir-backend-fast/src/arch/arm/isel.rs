@@ -29,8 +29,9 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
         state: &mut crate::BackendState,
     ) -> ir::FunctionIr {
         let body = body.clone();
-        let mut regs = Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0));
         let block_graph = BlockGraph::calculate(&body, env);
+        let mut regs =
+            Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0), &block_graph);
         let mut ir = IrModify::new(body);
         for r in ir.refs() {
             if let Some(inst) = ir.get_inst(r).as_module(self.mem)

@@ -33,7 +33,9 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
     ) -> FunctionIr {
         let mut body = body.clone();
 
-        let mut regs = Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0));
+        let block_graph = BlockGraph::calculate(&body, env);
+        let mut regs =
+            Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0), &block_graph);
         let mut stack_slots = DHashMap::default();
         for r in body.refs() {
             // allocate stack for Decls
@@ -64,7 +66,6 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
                 },
             );
         }
-        let block_graph = BlockGraph::calculate(&body, env);
 
         let mut ir = IrModify::new(body);
         let args = ir.get_block_args(BlockId::ENTRY);
@@ -286,16 +287,25 @@ ir::visitor! {
         x86.xor_ri8(out, 1)
     };
     (%r = arith.Add a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
-        i8: [X86::add_rr8, X86::add_ri8],
-        i16: [X86::add_rr16, X86::add_ri16],
+        i8: Some([X86::add_rr8, X86::add_ri8]),
+        i16: Some([X86::add_rr16, X86::add_ri16]),
         i32: [X86::add_rr32, X86::add_ri32],
         i64: [X86::add_rr64, X86::add_ri64],
+        imm_is_rri: false,
     });
     (%r = arith.Sub a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
-        i8: [X86::sub_rr8, X86::sub_ri8],
-        i16: [X86::sub_rr16, X86::sub_ri16],
+        i8: Some([X86::sub_rr8, X86::sub_ri8]),
+        i16: Some([X86::sub_rr16, X86::sub_ri16]),
         i32: [X86::sub_rr32, X86::sub_ri32],
         i64: [X86::sub_rr64, X86::sub_ri64],
+        imm_is_rri: false,
+    });
+    (%r = arith.Mul a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
+        i8: None,
+        i16: Some([X86::imul_rr16, X86::imul_rri16]),
+        i32: [X86::imul_rr32, X86::imul_rri32],
+        i64: [X86::imul_rr64, X86::imul_rri64],
+        imm_is_rri: true,
     });
     (%r = arith.Mul a (arith.Int (#i))) => {
         let primitive = primitive_of_ref(r, ir, types);
@@ -332,16 +342,18 @@ ir::visitor! {
         div_mod(ctx, ir, types, env, dialects, r, a, b, false);
     };
     (%r = arith.Or a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
-        i8: [X86::or_rr8, X86::or_ri8],
-        i16: [X86::or_rr16, X86::or_ri16],
+        i8: Some([X86::or_rr8, X86::or_ri8]),
+        i16: Some([X86::or_rr16, X86::or_ri16]),
         i32: [X86::or_rr32, X86::or_ri32],
         i64: [X86::or_rr64, X86::or_ri64],
+        imm_is_rri: false,
     });
     (%r = arith.And a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
-        i8: [X86::and_rr8, X86::and_ri8],
-        i16: [X86::and_rr16, X86::and_ri16],
+        i8: Some([X86::and_rr8, X86::and_ri8]),
+        i16: Some([X86::and_rr16, X86::and_ri16]),
         i32: [X86::and_rr32, X86::and_ri32],
         i64: [X86::and_rr64, X86::and_ri64],
+        imm_is_rri: false,
     });
     (%r = arith.And a b) => {
         x86.and_rr8(ctx.regs.get_one(a), ctx.regs.get_one(b))
@@ -365,10 +377,11 @@ ir::visitor! {
         unsigned: X86::setnc,
     });
     (%r = arith.Xor a b) => int_bin_op(ctx, ir, types, env, dialects, r, a, b, IntBinOp {
-        i8: [X86::xor_rr8, X86::xor_ri8],
-        i16: [X86::xor_rr16, X86::xor_ri16],
+        i8: Some([X86::xor_rr8, X86::xor_ri8]),
+        i16: Some([X86::xor_rr16, X86::xor_ri16]),
         i32: [X86::xor_rr32, X86::xor_ri32],
         i64: [X86::xor_rr64, X86::xor_ri64],
+        imm_is_rri: false,
     });
     (%r = arith.Shl a b) => todo!("shl") as ();
     (%r = arith.Shr a b) => todo!("shr") as ();
@@ -894,11 +907,16 @@ impl AddrMode {
     }
 }
 
+/// Contains pairs of register-register and register-immediate forms of the instructions.
+/// 8 and 16-bit forms may not be available/efficient to use, they will be handled with
+/// sign/zero-extension.
+/// Additionally, the ri form is instead rri (dst = r _ i) when `imm_is_rri` is set
 struct IntBinOp {
-    i8: [X86; 2],
-    i16: [X86; 2],
+    i8: Option<[X86; 2]>,
+    i16: Option<[X86; 2]>,
     i32: [X86; 2],
     i64: [X86; 2],
+    imm_is_rri: bool,
 }
 fn int_bin_op(
     ctx: &mut IselCtx<X86>,
@@ -914,38 +932,111 @@ fn int_bin_op(
     let InstructionSelector { mc, x86, .. } = *dialects;
     {
         let primitive = primitive_of_ref(r, ir, types);
-        let [op_rr, op_ri] = match primitive {
+        let ([op_rr, op_ri], extension_op) = match primitive {
             Primitive::I1 => todo!(),
-            Primitive::I8 | Primitive::U8 => ops.i8,
-            Primitive::I16 | Primitive::U16 => ops.i16,
-            Primitive::I32 | Primitive::U32 => ops.i32,
-            Primitive::I64 | Primitive::U64 => ops.i64,
+            Primitive::I8 | Primitive::U8 if let Some(i8) = ops.i8 => (i8, None),
+            // 8-bit extended to 16/32
+            Primitive::I8 | Primitive::U8 => {
+                let signed = primitive == Primitive::I8;
+                if let Some(i16) = ops.i16 {
+                    (
+                        i16,
+                        Some((
+                            if signed {
+                                X86::movsx16_rr8
+                            } else {
+                                X86::movzx16_rr8
+                            },
+                            RegClass::GP16,
+                        )),
+                    )
+                } else {
+                    (
+                        ops.i32,
+                        Some((
+                            if signed {
+                                X86::movsx32_rr8
+                            } else {
+                                X86::movzx32_rr8
+                            },
+                            RegClass::GP32,
+                        )),
+                    )
+                }
+            }
+            Primitive::I16 | Primitive::U16 if let Some(i16) = ops.i16 => (i16, None),
+            // 16-bit extended to 32
+            Primitive::I16 | Primitive::U16 => {
+                let signed = primitive == Primitive::I16;
+                (
+                    ops.i32,
+                    Some((
+                        if signed {
+                            X86::movsx32_rr16
+                        } else {
+                            X86::movzx32_rr16
+                        },
+                        RegClass::GP32,
+                    )),
+                )
+            }
+            Primitive::I32 | Primitive::U32 => (ops.i32, None),
+            Primitive::I64 | Primitive::U64 => (ops.i64, None),
             Primitive::I128 | Primitive::U128 => todo!("128-bit add"),
             Primitive::F32 => todo!(),
             Primitive::F64 => todo!(),
             Primitive::Ptr => unreachable!(),
         };
-        // encode_args
+
+        // gets the register of an operand with potential sign/zero extension applied to get the
+        // correct size for the opcode
+        let get_final_reg = |ctx: &mut IselCtx<X86>, ir: &mut IrModify, arg: Ref| {
+            let reg = ctx.regs.get_one(arg);
+            if let Some((ext_op, class)) = extension_op {
+                let new_reg = ir.new_reg::<Reg>(class);
+                ir.add_before(env, r, (x86.id_of(ext_op), (new_reg, reg), TypeId::UNIT));
+                new_reg
+            } else {
+                reg
+            }
+        };
+
         let out = ctx.regs.get_one(r);
-        let a = ctx.regs.get_one(a);
-        ctx.copy(env, r, mc, ir, &[out, a]);
+        let a = get_final_reg(ctx, ir, a);
+
         if let Some(c) = ir
             .get_inst(b)
             .as_module(dialects.arith)
             .and_then(|inst| (inst.op() == Arith::Int).then(|| ir.typed_args::<u32, _>(&inst)))
         {
+            if ops.imm_is_rri {
+                ir.replace(
+                    env,
+                    r,
+                    (
+                        FunctionId::new(x86.id(), op_ri.id()),
+                        (out, a, c),
+                        TypeId::UNIT,
+                    ),
+                );
+            } else {
+                // TODO: this might not be correct since the copy is performed in the size
+                // of the destination non-extended
+                ctx.copy(env, r, mc, ir, &[out, a]);
+                ir.replace(
+                    env,
+                    r,
+                    (
+                        FunctionId::new(x86.id(), op_ri.id()),
+                        (out, c),
+                        TypeId::UNIT,
+                    ),
+                );
+            }
             ctx.remove_use(b, ir, env);
-            ir.replace(
-                env,
-                r,
-                (
-                    FunctionId::new(x86.id(), op_ri.id()),
-                    (out, c),
-                    TypeId::UNIT,
-                ),
-            );
         } else {
-            let b = ctx.regs.get_one(b);
+            ctx.copy(env, r, mc, ir, &[out, a]);
+            let b = get_final_reg(ctx, ir, b);
             ir.replace(
                 env,
                 r,

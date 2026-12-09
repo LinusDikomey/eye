@@ -188,7 +188,7 @@ impl Emit for X86 {
                 inst_rr_legacy(
                     e.text,
                     &[0x0F, 0xAF],
-                    swap(e.ir.typed_args(&inst)),
+                    e.ir.typed_args(&inst),
                     op == I::imul_rr64,
                 )
             }
