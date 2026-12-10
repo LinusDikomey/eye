@@ -123,8 +123,22 @@ impl IntoVisit<Rewrite> for () {
 }
 
 pub trait RewriteCtx {
-    fn begin_block(&mut self, _env: &Environment, _ir: &mut IrModify, _block: BlockId) {}
-    fn end_block(&mut self, _env: &Environment, _ir: &mut IrModify, _block: BlockId) {}
+    fn begin_block(
+        &mut self,
+        _env: &Environment,
+        _ir: &mut IrModify,
+        _types: &Types,
+        _block: BlockId,
+    ) {
+    }
+    fn end_block(
+        &mut self,
+        _env: &Environment,
+        _ir: &mut IrModify,
+        _types: &Types,
+        _block: BlockId,
+    ) {
+    }
 }
 impl RewriteCtx for () {}
 
@@ -137,7 +151,7 @@ pub fn rewrite_in_place<Ctx: RewriteCtx, R: Visitor<Ctx, Output = Rewrite>>(
     mut strategy: impl RewriteStrategy,
 ) {
     while let Some(block) = strategy.next_block(ir) {
-        ctx.begin_block(env, ir, block);
+        ctx.begin_block(env, ir, types, block);
         for idx in strategy.iterate_block(ir, block) {
             let r = Ref(idx);
             // skip deleted instructions
@@ -170,7 +184,7 @@ pub fn rewrite_in_place<Ctx: RewriteCtx, R: Visitor<Ctx, Output = Rewrite>>(
                 }
             }
         }
-        ctx.end_block(env, ir, block);
+        ctx.end_block(env, ir, types, block);
     }
 }
 /// Tracks renames of values to replace all uses of values with other values

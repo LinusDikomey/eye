@@ -4,11 +4,11 @@ use dmap::DHashMap;
 use ir::{
     BlockGraph, BlockId, Environment, FunctionId, FunctionIr, IntoArgs, Layout, MCReg, ModuleId,
     ModuleOf, Primitive, Ref, Type, TypeId, Types,
-    dialect::{Arith, Mem},
+    dialect::{Arith, Mem, Tuple},
     mc::{Abi, Mc, parallel_copy},
     modify::IrModify,
     rewrite::{ReverseRewriteOrder, Rewrite},
-    slots::Slots,
+    slots::{self, Slots},
 };
 
 use crate::{
@@ -34,37 +34,104 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
         let mut body = body.clone();
 
         let block_graph = BlockGraph::calculate(&body, env);
-        let mut regs =
-            Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0), &block_graph);
+        let mut regs = Slots::with_default(&body, types, MCReg::from_virt(0));
         let mut stack_slots = DHashMap::default();
-        for r in body.refs() {
-            // allocate stack for Decls
-            if let Some(inst) = body.get_inst(r).as_module(self.mem)
-                && inst.op() == Mem::Decl
+        for &block in block_graph.postorder().iter().rev() {
+            for r in body
+                .get_block_args(block)
+                .iter()
+                .chain(body.get_block_refs(block).iter())
             {
-                let decl_ty: TypeId = body.typed_args(&inst);
-                let layout = ir::type_layout(types[decl_ty], types, env.primitives());
-                stack_slots.insert(r, state.legacy_alloc_stack(layout));
+                // allocate stack for Decls
+                if let Some(inst) = body.get_inst(r).as_module(self.mem)
+                    && inst.op() == Mem::Decl
+                {
+                    let decl_ty: TypeId = body.typed_args(&inst);
+                    let layout = ir::type_layout(types[decl_ty], types, env.primitives());
+                    stack_slots.insert(r, state.legacy_alloc_stack(layout));
+                } else if let Some(inst) = body.get_inst(r).as_module(self.tuple) {
+                    match inst.op() {
+                        Tuple::MemberValue => {
+                            let (tuple, i): (Ref, u32) = body.typed_args(&inst);
+                            let tuple_ty = types[body.get_ref_ty(tuple)];
+                            let Type::Tuple(elems) = tuple_ty else {
+                                unreachable!()
+                            };
+                            let mut tuple_slot_count = 0;
+                            let mut elem_slot_offset = 0;
+                            let mut elem_slot_count = 0;
+                            for (elem, elem_idx) in elems.iter().zip(0..) {
+                                let slot_count = slots::slot_count(types[elem], types);
+                                if elem_idx == i {
+                                    elem_slot_offset = tuple_slot_count;
+                                    elem_slot_count = slot_count;
+                                }
+                                tuple_slot_count += slot_count;
+                            }
+                            let src = regs.get_idx(tuple);
+                            let dst = regs.get_idx(r);
+                            regs.copy_value_range(
+                                src + elem_slot_offset..src + elem_slot_offset + elem_slot_count,
+                                dst,
+                            );
+                        }
+                        Tuple::InsertMember => {
+                            let (tuple, i, value): (Ref, u32, Ref) = body.typed_args(&inst);
+                            let tuple_ty = types[body.get_ref_ty(tuple)];
+                            let Type::Tuple(elems) = tuple_ty else {
+                                unreachable!()
+                            };
+                            let mut tuple_slot_count = 0;
+                            let mut elem_slot_offset = 0;
+                            let mut elem_slot_count = 0;
+                            for (elem, elem_idx) in elems.iter().zip(0..) {
+                                let slot_count = slots::slot_count(types[elem], types);
+                                if elem_idx == i {
+                                    elem_slot_offset = tuple_slot_count;
+                                    elem_slot_count = slot_count;
+                                }
+                                tuple_slot_count += slot_count;
+                            }
+                            let src = regs.get_idx(tuple);
+                            let value_src = regs.get_idx(value);
+                            let dst = regs.get_idx(r);
+                            regs.copy_value_range(src..src + elem_slot_offset, dst);
+                            regs.copy_value_range(
+                                value_src..value_src + elem_slot_count,
+                                dst + elem_slot_offset,
+                            );
+                            regs.copy_value_range(
+                                src + elem_slot_offset + elem_slot_count..src + tuple_slot_count,
+                                dst + elem_slot_offset + elem_slot_count,
+                            );
+                        }
+                    }
+                    // tuple instructions don't get their own registers as the correct ones where
+                    // passed through by copying above
+                    continue;
+                }
+                _ = regs.visit_primitive_slots_mut::<Infallible, _>(
+                    r,
+                    types[body.get_ref_ty(r)],
+                    types,
+                    env.primitives(),
+                    |regs, p, _offset| {
+                        use Primitive as P;
+                        match p {
+                            P::I1 | P::I8 | P::U8 => regs[0] = body.new_reg::<Reg>(RegClass::GP8),
+                            P::I16 | P::U16 => regs[0] = body.new_reg::<Reg>(RegClass::GP16),
+                            P::I32 | P::U32 => regs[0] = body.new_reg::<Reg>(RegClass::GP32),
+                            P::I64 | P::U64 | P::Ptr => {
+                                regs[0] = body.new_reg::<Reg>(RegClass::GP64)
+                            }
+                            P::F32 => regs[0] = body.new_reg::<Reg>(RegClass::F32),
+                            P::F64 => regs[0] = body.new_reg::<Reg>(RegClass::F64),
+                            P::I128 | P::U128 => todo!(),
+                        };
+                        Ok(())
+                    },
+                );
             }
-            _ = regs.visit_primitive_slots_mut::<Infallible, _>(
-                r,
-                types[body.get_ref_ty(r)],
-                types,
-                env.primitives(),
-                |regs, p, _offset| {
-                    use Primitive as P;
-                    match p {
-                        P::I1 | P::I8 | P::U8 => regs[0] = body.new_reg::<Reg>(RegClass::GP8),
-                        P::I16 | P::U16 => regs[0] = body.new_reg::<Reg>(RegClass::GP16),
-                        P::I32 | P::U32 => regs[0] = body.new_reg::<Reg>(RegClass::GP32),
-                        P::I64 | P::U64 | P::Ptr => regs[0] = body.new_reg::<Reg>(RegClass::GP64),
-                        P::F32 => regs[0] = body.new_reg::<Reg>(RegClass::F32),
-                        P::F64 => regs[0] = body.new_reg::<Reg>(RegClass::F64),
-                        P::I128 | P::U128 => todo!(),
-                    };
-                    Ok(())
-                },
-            );
         }
 
         let mut ir = IrModify::new(body);
@@ -134,6 +201,7 @@ fn cmp_branch<
     branch(
         ctx,
         ir,
+        types,
         env,
         dialects,
         block,
@@ -155,6 +223,7 @@ fn branch<
 >(
     ctx: &mut IselCtx<X86>,
     ir: &mut IrModify,
+    types: &Types,
     env: &Environment,
     dialects: &InstructionSelector,
     block: BlockId,
@@ -181,18 +250,19 @@ fn branch<
             dialects.mc,
             dialects.x86,
             ir,
+            types,
             b2,
             &b2_args.to_vec(),
         );
         ir.add_before(env, r, inverse_cond_jmp(b2));
-        create_args_copy(ctx, env, r, mc, x86, ir, b1, &b1_args.to_vec());
+        create_args_copy(ctx, env, r, mc, x86, ir, types, b1, &b1_args.to_vec());
         // the jmp is still emitted (to maintain correct successor info)
         // but will be remvoed during emit
         x86.jmp(b1)
     } else {
-        create_args_copy(ctx, env, r, mc, x86, ir, b1, &b1_args.to_vec());
+        create_args_copy(ctx, env, r, mc, x86, ir, types, b1, &b1_args.to_vec());
         ir.add_before(env, r, cond_jmp(b1));
-        create_args_copy(ctx, env, r, mc, x86, ir, b2, &b2_args.to_vec());
+        create_args_copy(ctx, env, r, mc, x86, ir, types, b2, &b2_args.to_vec());
         x86.jmp(b2)
     }
 }
@@ -204,12 +274,22 @@ fn create_args_copy(
     mc: ModuleOf<Mc>,
     x86: ModuleOf<X86>,
     ir: &mut IrModify,
+    types: &Types,
     target: BlockId,
     args: &[Ref],
 ) {
-    ctx.create_args_copy(env, before, mc, ir, target, args, |ir, env, reg, b| {
-        ir.add_before(env, before, x86.mov_ri8(reg, b as u32));
-    });
+    ctx.create_args_copy(
+        env,
+        before,
+        mc,
+        ir,
+        types,
+        target,
+        args,
+        |ir, env, reg, b| {
+            ir.add_before(env, before, x86.mov_ri8(reg, b as u32));
+        },
+    );
 }
 
 ir::visitor! {
@@ -233,52 +313,55 @@ ir::visitor! {
         Rewrite::Rename(Ref::UNIT)
     };
     (%r = arith.Int (#x)) => {
-        let regs = ctx.regs.get(r);
         match int_size_of_ref(r, ir, types) {
             Size::S8 => {
-                ir.replace(env, r, x86.mov_ri8(regs[0], x as i8 as u32));
+                let reg = ctx.regs.get_one(r);
+                ir.replace(env, r, x86.mov_ri8(reg, x as i8 as u32));
             }
             Size::S16 => {
-                ir.replace(env, r, x86.mov_ri16(regs[0], x as i16 as u32));
+                let reg = ctx.regs.get_one(r);
+                ir.replace(env, r, x86.mov_ri16(reg, x as i16 as u32));
             }
             Size::S32 => {
-                ir.replace(env, r, x86.mov_ri32(regs[0], x as u32));
+                let reg = ctx.regs.get_one(r);
+                ir.replace(env, r, x86.mov_ri32(reg, x as u32));
             }
             Size::S64 => {
+                let reg = ctx.regs.get_one(r);
                 if x > u32::MAX as u64 {
                     todo!()
                 }
-                ir.replace(env, r, x86.mov_ri64(regs[0], x.try_into().expect("todo: 64-bit int consts")));
+                ir.replace(env, r, x86.mov_ri64(reg, x.try_into().expect("todo: 64-bit int consts")));
             }
             Size::S128 => todo!("128 bit ints"),
         }
     };
     (%r = arith.Float (float _f)) => todo!("floats") as ();
     (%r = arith.Neg x) => {
-        let x = ctx.regs.get(x);
-        let out = ctx.regs.get(r);
-        match int_size_of_ref(r, ir, types) {
+        let size = int_size_of_ref(r, ir, types);
+        if size == Size::S128 {
+            todo!("128-bit ints")
+        }
+        let x = ctx.regs.get_one(x);
+        let out = ctx.regs.get_one(r);
+        match size {
             Size::S8 => {
-                let (&[out], &[x]) = (out, x) else { unreachable!() };
                 ctx.copy(env, r, mc, ir, &[out, x]);
                 ir.replace(env, r, x86.neg_r8(out));
             }
             Size::S16 => {
-                let (&[out], &[x]) = (out, x) else { unreachable!() };
                 ctx.copy(env, r, mc, ir, &[out, x]);
                 ir.replace(env, r, x86.neg_r16(out));
             }
             Size::S32 => {
-                let (&[out], &[x]) = (out, x) else { unreachable!() };
                 ctx.copy(env, r, mc, ir, &[out, x]);
                 ir.replace(env, r, x86.neg_r32(out));
             }
             Size::S64 => {
-                let (&[out], &[x]) = (out, x) else { unreachable!() };
                 ctx.copy(env, r, mc, ir, &[out, x]);
                 ir.replace(env, r, x86.neg_r64(out));
             }
-            Size::S128 => todo!(),
+            Size::S128 => unreachable!(),
         }
     };
     (%r = arith.Not x) => {
@@ -419,7 +502,7 @@ ir::visitor! {
     (%r = arith.CastFloatToInt x) => todo!("CastFloatToInt") as ();
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
-        create_args_copy(ctx, env, r, mc, x86, ir, b, &b_args);
+        create_args_copy(ctx, env, r, mc, x86, ir, types, b, &b_args);
         x86.jmp(b)
     };
     (%r = cf.Branch (%cmp = arith.Eq a b) (@b1 b1_args) (@b2 b2_args)) if ctx.single_use(cmp) => {
@@ -470,7 +553,7 @@ ir::visitor! {
     (%r = cf.Branch cond (@b1 b1_args) (@b2 b2_args)) => {
         if let Some(b) = cond.into_bool() {
             let (target, args) = if b { (b1, b1_args.to_vec()) } else { (b2, b2_args.to_vec()) };
-            create_args_copy(ctx, env, r, mc, x86, ir, target, &args);
+            create_args_copy(ctx, env, r, mc, x86, ir, types, target, &args);
             ir.replace(env, r, x86.jmp(target));
             return Some(None);
         }
@@ -478,7 +561,7 @@ ir::visitor! {
         let b1_args = b1_args.to_vec();
         let b2_args = b2_args.to_vec();
         ir.add_before(env, r, x86.test_rr8(cond, cond));
-        branch(ctx, ir, env, dialects, block, r, b1, b1_args, b2, b2_args, |b| x86.jne(b), |b| x86.je(b))
+        branch(ctx, ir, types, env, dialects, block, r, b1, b1_args, b2, b2_args, |b| x86.jne(b), |b| x86.je(b))
     };
     (%r = cf.Ret value) => {
         ctx.abi.implement_return(value, ir, env, mc, x86, types, &ctx.regs, r);

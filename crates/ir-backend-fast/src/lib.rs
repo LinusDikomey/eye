@@ -298,21 +298,28 @@ impl<'a, I: McInst> IselCtx<'a, I> {
     }
 }
 impl<'a, I: McInst> ir::rewrite::RewriteCtx for IselCtx<'a, I> {
-    fn begin_block(&mut self, env: &Environment, ir: &mut IrModify, block: BlockId) {
+    fn begin_block(&mut self, env: &Environment, ir: &mut IrModify, types: &Types, block: BlockId) {
         if block == BlockId::ENTRY {
             return;
         }
         let info = ir.get_block(block);
-        let args = self.regs.get_range(
-            Ref::index(info.args_idx),
-            Ref::index(info.args_idx + info.arg_count),
-        );
+        // PERF: alloating here
+        let args: Vec<Argument> = (0..info.arg_count)
+            .flat_map(|i| {
+                let r = Ref::index(info.args_idx + i);
+                let slot_count = ir::slots::slot_count(types[ir.get_ref_ty(r)], types);
+                self.regs
+                    .get(r, slot_count)
+                    .iter()
+                    .map(|&r| ir::Argument::MCReg(r))
+            })
+            .collect();
         let f = FunctionId {
             module: self.mc.id(),
             function: Mc::IncomingBlockArgs.id(),
         };
         let start = ir.get_original_block_start(block);
-        ir.add_before(env, start, (f, ((), args), TypeId::UNIT));
+        ir.add_before(env, start, (f, args, TypeId::UNIT));
     }
 }
 
@@ -339,6 +346,7 @@ impl<'a, I: McInst> IselCtx<'a, I> {
         before: Ref,
         mc: ModuleOf<Mc>,
         ir: &mut IrModify,
+        types: &Types,
         target: BlockId,
         args: &[Ref],
         set_bool: impl Fn(&mut IrModify, &Environment, MCReg, bool),
@@ -349,8 +357,13 @@ impl<'a, I: McInst> IselCtx<'a, I> {
             .iter()
             .zip(args)
             .flat_map(|(to, &from)| {
+                let slot_count = ir::slots::slot_count(types[ir.get_ref_ty(from)], types);
+                debug_assert_eq!(
+                    slot_count,
+                    ir::slots::slot_count(types[ir.get_ref_ty(to)], types)
+                );
                 let from = if from.is_ref() {
-                    self.regs.get(from)
+                    self.regs.get(from, slot_count)
                 } else {
                     match from {
                         Ref::UNIT => &[],
@@ -362,8 +375,7 @@ impl<'a, I: McInst> IselCtx<'a, I> {
                         _ => unreachable!(),
                     }
                 };
-                let to = self.regs.get(to);
-                debug_assert_eq!(from.len(), to.len());
+                let to = self.regs.get(to, slot_count);
                 Some(
                     to.iter()
                         .copied()

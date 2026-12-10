@@ -30,8 +30,7 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
     ) -> ir::FunctionIr {
         let body = body.clone();
         let block_graph = BlockGraph::calculate(&body, env);
-        let mut regs =
-            Slots::with_default(&body, types, self.tuple, MCReg::from_virt(0), &block_graph);
+        let mut regs = Slots::with_default(&body, types, MCReg::from_virt(0));
         let mut ir = IrModify::new(body);
         for r in ir.refs() {
             if let Some(inst) = ir.get_inst(r).as_module(self.mem)
@@ -120,15 +119,17 @@ ir::visitor! {
         Rewrite::Rename(Ref::UNIT)
     };
     (%r = arith.Int (#x)) => {
-        let regs = ctx.regs.get(r);
         match int_size_of_ref(r, ir, types) {
             Size::S8 => {
-                ir.replace(env, r, arm.movz32(regs[0], 0, x as i8 as u32));
+                let reg = ctx.regs.get_one(r);
+                ir.replace(env, r, arm.movz32(reg, 0, x as i8 as u32));
             }
             Size::S16 => {
-                ir.replace(env, r, arm.movz32(regs[0], 0, x as i16 as u32));
+                let reg = ctx.regs.get_one(r);
+                ir.replace(env, r, arm.movz32(reg, 0, x as i16 as u32));
             }
             size @ (Size::S32 | Size::S64) => {
+                let reg = ctx.regs.get_one(r);
                 let hws = if size == Size::S64 { 4 } else { 2 };
                 let value = x;
                 let mut first = true;
@@ -136,13 +137,13 @@ ir::visitor! {
                     let imm = (value >> (16 * hw)) as u16;
                     if imm == 0 && value != 0 { continue }
                     match (first, size) {
-                        (true, Size::S64) => ir.replace(env, r, arm.movz64(regs[0], hw, imm.into())),
-                        (true, _) => ir.replace(env, r, arm.movz32(regs[0], hw, imm.into())),
+                        (true, Size::S64) => ir.replace(env, r, arm.movz64(reg, hw, imm.into())),
+                        (true, _) => ir.replace(env, r, arm.movz32(reg, hw, imm.into())),
                         (false, Size::S64) => {
-                            ir.add_after(env, r, arm.movk64(regs[0], hw, imm.into()));
+                            ir.add_after(env, r, arm.movk64(reg, hw, imm.into()));
                         }
                         (false, _) => {
-                            ir.add_after(env, r, arm.movk32(regs[0], hw, imm.into()));
+                            ir.add_after(env, r, arm.movk32(reg, hw, imm.into()));
                         }
                     }
                     if value == 0 {

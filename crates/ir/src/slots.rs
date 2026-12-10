@@ -1,19 +1,11 @@
-use crate::{
-    BlockGraph, FunctionIr, ModuleOf, Primitive, PrimitiveInfo, Ref, Type, Types, dialect::Tuple,
-};
+use crate::{FunctionIr, Primitive, PrimitiveInfo, Ref, Type, Types};
 
 pub struct Slots<V> {
     pub slots: Vec<V>,
     pub slot_map: Vec<u32>,
 }
 impl<V: Copy> Slots<V> {
-    pub fn with_default(
-        ir: &FunctionIr,
-        types: &Types,
-        tuple: ModuleOf<Tuple>,
-        default: V,
-        block_graph: &BlockGraph<FunctionIr>,
-    ) -> Self {
+    pub fn with_default(ir: &FunctionIr, types: &Types, default: V) -> Self {
         let mut slots = Vec::new();
         // assign slots to each instruction, reusing existing slots for tuple operations
         let slot_map: Vec<u32> = ir
@@ -26,98 +18,30 @@ impl<V: Copy> Slots<V> {
                 idx
             })
             .collect();
-        for &block in block_graph.postorder().iter().rev() {
-            for (r, inst) in ir.get_block(block) {
-                let Some(inst) = inst.as_module(tuple) else {
-                    continue;
-                };
-                match inst.op() {
-                    Tuple::MemberValue => {
-                        let (tuple, i): (Ref, u32) = ir.typed_args(&inst);
-                        let Type::Tuple(elems) = types[ir.get_ref_ty(tuple)] else {
-                            unreachable!()
-                        };
-                        let mut src = slot_map[tuple.idx()];
-                        debug_assert!(elems.count() > i);
-                        for skipped_elem in elems.iter().take(i as usize) {
-                            src += slot_count(types[skipped_elem], types);
-                        }
-                        let dst = slot_map[r.idx()] as usize;
-                        let n = slot_count(types[elems.nth(i)], types) as usize;
-                        slots.copy_within(src as usize..src as usize + n, dst);
-                    }
-                    Tuple::InsertMember => {
-                        let (tuple, i, value): (Ref, u32, Ref) = ir.typed_args(&inst);
-                        let mut dst = slot_map[r.idx()] as usize;
-                        let mut src = slot_map[tuple.idx()] as usize;
-                        let Type::Tuple(elems) = types[ir.get_ref_ty(r)] else {
-                            unreachable!()
-                        };
-                        for (ty, j) in elems.iter().zip(0..) {
-                            let elem_slot_count = slot_count(types[ty], types) as usize;
-                            if i == j {
-                                let value_src = slot_map[value.idx()] as usize;
-                                slots.copy_within(value_src..value_src + elem_slot_count, dst);
-                            } else {
-                                slots.copy_within(src..src + elem_slot_count, dst);
-                            }
-                            src += elem_slot_count;
-                            dst += elem_slot_count;
-                        }
-                    }
-                }
-            }
-        }
         Self { slots, slot_map }
     }
 
-    pub fn get(&self, r: Ref) -> &[V] {
+    pub fn get(&self, r: Ref, n: u32) -> &[V] {
         let r = r.into_ref().expect("Can't get slots for value ref") as usize;
         let start = self.slot_map[r] as usize;
-        let end = self
-            .slot_map
-            .get(r + 1)
-            .map(|i| *i as usize)
-            .unwrap_or(self.slots.len());
-        &self.slots[start..end]
+        &self.slots[start..start + n as usize]
     }
 
-    pub fn get_mut(&mut self, r: Ref) -> &mut [V] {
+    pub fn get_mut(&mut self, r: Ref, n: u32) -> &mut [V] {
         let r = r.into_ref().expect("Can't get slots for value ref") as usize;
         let start = self.slot_map[r] as usize;
-        let end = self
-            .slot_map
-            .get(r + 1)
-            .map(|i| *i as usize)
-            .unwrap_or(self.slots.len());
-        &mut self.slots[start..end]
+        &mut self.slots[start..start + n as usize]
     }
 
     pub fn get_one(&self, r: Ref) -> V {
         let r = r.into_ref().expect("Can't get slot for value ref") as usize;
         let slot = self.slot_map[r] as usize;
-        debug_assert_eq!(
-            self.slot_map
-                .get(r + 1)
-                .map(|i| *i as usize)
-                .unwrap_or(self.slots.len()),
-            slot + 1,
-            "Tried to get_one a Value in a slot not containing a single value"
-        );
         self.slots[slot]
     }
 
     pub fn get_one_mut(&mut self, r: Ref) -> &mut V {
         let r = r.into_ref().expect("Can't get slot for value ref") as usize;
         let slot = self.slot_map[r] as usize;
-        debug_assert_eq!(
-            self.slot_map
-                .get(r + 1)
-                .map(|i| *i as usize)
-                .unwrap_or(self.slots.len()),
-            slot + 1,
-            "Tried to get_one a Value in a slot not containing a single value"
-        );
         &mut self.slots[slot]
     }
 
@@ -131,6 +55,15 @@ impl<V: Copy> Slots<V> {
             .map(|i| *i as usize)
             .unwrap_or(self.slots.len());
         &self.slots[start..end]
+    }
+
+    pub fn get_idx(&self, r: Ref) -> u32 {
+        self.slot_map[r.into_ref().expect("Can't get slots for value ref") as usize]
+    }
+
+    pub fn copy_value_range(&mut self, src: std::ops::Range<u32>, dst: u32) {
+        self.slots
+            .copy_within(src.start as usize..src.end as usize, dst as usize);
     }
 
     pub fn visit_primitive_slots<E, F: FnMut(&[V], Primitive, u64) -> Result<(), E>>(
@@ -281,13 +214,8 @@ impl<V: Copy> Slots<V> {
     }
 }
 impl<V: Copy + Default> Slots<V> {
-    pub fn new(
-        ir: &FunctionIr,
-        types: &Types,
-        tuple: ModuleOf<Tuple>,
-        block_graph: &BlockGraph<FunctionIr>,
-    ) -> Self {
-        Self::with_default(ir, types, tuple, V::default(), block_graph)
+    pub fn new(ir: &FunctionIr, types: &Types) -> Self {
+        Self::with_default(ir, types, V::default())
     }
 }
 
