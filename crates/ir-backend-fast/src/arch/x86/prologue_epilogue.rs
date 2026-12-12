@@ -78,6 +78,10 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
             }
         }
 
+        // TODO: use leaf function info to potentially allow using redzone/avoid full
+        // prologue/epilogue setup
+        _ = leaf;
+
         let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
         let to_save = used_regs & self.abi.callee_saved() & !(Reg::rsp.bit() | Reg::rbp.bit());
 

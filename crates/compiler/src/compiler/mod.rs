@@ -1090,7 +1090,8 @@ impl Compiler {
         let BodyOrTypes::Body(body) = &checked.body_or_types else {
             unreachable!("to_generate should only contain functions with bodies")
         };
-        let callconv = self.get_signature(f.module, f.ast_function_id).callconv;
+        let signature = self.get_signature(f.module, f.ast_function_id);
+        let callconv = signature.callconv;
         let return_type = ir[f.ir_id].return_type().unwrap();
         let (builder, params) = ir::builder::Builder::begin_function(&mut *ir, f.ir_id);
         let (body, types) = irgen::lower_hir(
@@ -1104,6 +1105,7 @@ impl Compiler {
             &f.generics,
             params,
             return_type,
+            Some(signature.return_type),
             callconv,
         );
         ir[f.ir_id].attach_body(body);

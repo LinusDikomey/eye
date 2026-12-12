@@ -41,22 +41,22 @@ pub fn gen_call(
             return irgen::intrinsics::call_intrinsic(ctx, intrinsic, &arg_refs, return_ty);
         }
 
-        let use_sret = ir::abi::is_returned_via_sret(
-            &ctx.compiler.target,
-            &ctx.builder.types,
-            ctx.builder.env.primitives(),
-            return_ty,
-        );
-
         // PERF: make it possible to write refs directly into the ir to avoid collecting here
         // or reuse the buffer across invocations
         let mut arg_refs = Vec::new();
 
-        if use_sret {
+        let sret = ir::abi::is_returned_via_sret(
+            &ctx.compiler.target,
+            &ctx.builder.types,
+            ctx.builder.env.primitives(),
+            return_ty,
+        )
+        .then(|| {
             let return_ty_id = ctx.builder.types.add(return_ty);
             let sret_decl = ctx.builder.append(mem.Decl(return_ty_id, ctx.ptr_ty));
             arg_refs.push(sret_decl);
-        }
+            sret_decl
+        });
 
         gen_args(ctx, &mut arg_refs, args, arg_types, callconv)?;
         let call_generics = call_generics
@@ -71,7 +71,17 @@ pub fn gen_call(
             crash_point!(ctx)
         };
         let return_ty = ctx.builder.types.add(return_ty);
-        ctx.builder.append((func, arg_refs, return_ty))
+        let return_ty_or_sret = if sret.is_some() {
+            ir::TypeId::PTR
+        } else {
+            return_ty
+        };
+        let return_val = ctx.builder.append((func, arg_refs, return_ty_or_sret));
+        if let Some(ptr) = sret {
+            ctx.builder.append(mem.Load(ptr, return_ty))
+        } else {
+            return_val
+        }
     } else {
         // fn pointers currently can't have different calling conventions
         let callconv = CallConv::Eye;
@@ -160,13 +170,8 @@ pub fn gen_args(
 }
 
 pub fn assign_args_to_vars(ctx: &mut Ctx, mut params: Refs, callconv: CallConv) -> Result<()> {
-    let has_sret = ir::abi::is_returned_via_sret(
-        &ctx.compiler.target,
-        &ctx.builder.types,
-        ctx.builder.env.primitives(),
-        ctx.builder.types[ctx.return_ty],
-    );
-    if has_sret {
+    if ctx.sret_ptr.is_some() {
+        // skip the sret param here
         params = params.skip(1);
     }
     match callconv {

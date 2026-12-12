@@ -127,7 +127,7 @@ pub fn declare_function(
             .then_some(ir::TypeId::PTR);
 
     let return_type = if sret.is_some() {
-        ir::TypeId::UNIT
+        ir::TypeId::PTR
     } else {
         types.add(return_type)
     };
@@ -155,6 +155,9 @@ macro_rules! crash_point {
     }};
 }
 
+/// Lower hir to ir
+/// Pass return_ty with the original (non-instantiated) return type to get the proper sret handling
+/// Set to None to ignore sret (not needed in top-level consteval expressions)
 pub fn lower_hir(
     compiler: &Compiler,
     dialects: &Dialects,
@@ -166,6 +169,7 @@ pub fn lower_hir(
     generics: &[Type],
     params: ir::Refs,
     return_ty_ir: ir::TypeId,
+    return_ty: Option<Type>,
     callconv: CallConv,
 ) -> (ir::FunctionIr, ir::Types) {
     let unit_ty = builder.types.add(ir::Type::UNIT);
@@ -227,6 +231,29 @@ pub fn lower_hir(
         Ok(vars) => vars,
         Err(NoReturn) => return builder.finish_body(),
     };
+
+    let sret_ptr = return_ty.and_then(|original_return_ty| {
+        // get the original return type and figure out if sret is used
+        let original_return_ty = types::get(
+            compiler,
+            builder.env,
+            &mut builder.types,
+            original_return_ty,
+            Instance {
+                types: generics,
+                outer: None,
+            },
+        )
+        .unwrap(); // this presumably didn't fail when declaring the function
+        ir::abi::is_returned_via_sret(
+            &compiler.target,
+            &builder.types,
+            builder.env.primitives(),
+            original_return_ty,
+        )
+        .then(|| params.nth(0))
+    });
+
     let mut ctx = Ctx {
         compiler,
         dialects,
@@ -241,18 +268,15 @@ pub fn lower_hir(
         return_ty: return_ty_ir,
         ptr_ty,
         i1_ty,
+        sret_ptr,
     };
     if call::assign_args_to_vars(&mut ctx, params, callconv).is_err() {
         return ctx.builder.finish_body();
     }
 
     let val = lower(&mut ctx, hir.root_id());
-    let returns_value = !ctx.builder.types[return_ty_ir].is_unit();
-    if let Ok(mut val) = val {
-        if !returns_value {
-            val = Ref::UNIT;
-        }
-        ctx.builder.append(ctx.dialects.cf.Ret(val));
+    if let Ok(val) = val {
+        ctx.return_value(val);
     }
     ctx.builder.finish_body()
 }
@@ -271,6 +295,7 @@ struct Ctx<'a> {
     return_ty: ir::TypeId,
     ptr_ty: ir::TypeId,
     i1_ty: ir::TypeId,
+    sret_ptr: Option<Ref>,
 }
 impl Ctx<'_> {
     fn get_ir_id(
@@ -380,6 +405,20 @@ impl Ctx<'_> {
 
     fn get_instantiated_ty(&mut self, ty: LocalTypeId) -> Type {
         self.compiler.types.instantiate(self.hir[ty], self.generics)
+    }
+
+    fn return_value(&mut self, mut val: Ref) {
+        let returns_value = !self.builder.types[self.return_ty].is_unit();
+        if !returns_value {
+            val = Ref::UNIT;
+        }
+        let Dialects { mem, cf, .. } = *self.dialects;
+        if let Some(sret) = self.sret_ptr {
+            self.builder.append(mem.Store(sret, val));
+            self.builder.append(cf.Ret(sret));
+        } else {
+            self.builder.append(cf.Ret(val));
+        }
     }
 }
 
@@ -793,7 +832,7 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
 
         &Node::Return(val) => {
             let val = lower(ctx, val)?;
-            ctx.builder.append(cf.Ret(val));
+            ctx.return_value(val);
             return Err(NoReturn);
         }
         &Node::IfElse {
@@ -848,9 +887,7 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
             let mut result_value = None;
             if branch_count == 0 {
                 // matching on an uninhabited type so we need to terminate the block
-                let undef = ctx.builder.append_undef(ctx.return_ty);
-                ctx.builder.append(cf.Ret(undef));
-                return Err(NoReturn);
+                ctx.terminate_noreturn()?;
             }
             let ty = ctx.get_hir_type(resulting_ty)?;
             let returns_value = !ty.is_unit();

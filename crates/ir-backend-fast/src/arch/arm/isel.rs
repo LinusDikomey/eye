@@ -1,6 +1,5 @@
 use std::convert::Infallible;
 
-use dmap::DHashMap;
 use ir::{
     BlockGraph, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, Ref, StackSlot,
     TypeId, Types,

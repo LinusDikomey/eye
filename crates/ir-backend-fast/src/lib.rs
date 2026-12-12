@@ -3,7 +3,6 @@
 use core::fmt;
 use std::path::Path;
 
-use dmap::DHashMap;
 use ir::{
     Argument, BlockGraph, BlockId, Environment, FunctionId, FunctionIr, LocalFunctionId, MCReg,
     ModuleId, ModuleOf, Primitive, Ref, Type, TypeId, Types,
