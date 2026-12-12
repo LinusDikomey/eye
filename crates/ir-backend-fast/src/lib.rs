@@ -5,9 +5,9 @@ use std::path::Path;
 
 use dmap::DHashMap;
 use ir::{
-    Argument, BlockGraph, BlockId, Environment, FunctionId, FunctionIr, Layout, LocalFunctionId,
-    MCReg, ModuleId, ModuleOf, Primitive, Ref, StackSlot, Type, TypeId, Types,
-    mc::{Abi, Mc, McInst, parallel_copy, parallel_copy_args},
+    Argument, BlockGraph, BlockId, Environment, FunctionId, FunctionIr, LocalFunctionId, MCReg,
+    ModuleId, ModuleOf, Primitive, Ref, Type, TypeId, Types,
+    mc::{Abi, BackendState, Mc, McInst, parallel_copy, parallel_copy_args},
     modify::IrModify,
     pipeline::FunctionPass,
     slots::Slots,
@@ -175,50 +175,6 @@ pub fn arith_class(r: Ref, ir: &IrModify, types: &Types) -> (ArithClass, Size) {
     }
 }
 
-#[derive(Default)]
-pub struct BackendState {
-    pub stack_size: u32,
-    stack_slots: Vec<StackAlloc>,
-}
-impl BackendState {
-    /// NOTE: This is a legacy functions that should be phased out once everything is ported to the
-    /// new stack slot system.
-    ///
-    /// creates a properly aligned stack index assuming the stack frame's total alignment is at least
-    /// as large as the one from the Layout.
-    /// Assumes a stack growing down, subtract layout.size if the stack should grow up.
-    pub fn legacy_alloc_stack(&mut self, layout: Layout) -> u32 {
-        let align = layout.align.get() as u32;
-        self.stack_size = self.stack_size.next_multiple_of(align);
-        self.stack_size += layout.size as u32;
-        self.stack_size
-    }
-
-    /// returns a fresh stack slot holding the supplied layout
-    pub fn new_stack_slot(&mut self, layout: Layout) -> StackSlot {
-        let slot = StackSlot::new(self.stack_slots.len() as u32);
-        self.stack_slots.push(StackAlloc { layout });
-        slot
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct StackAlloc {
-    pub layout: Layout,
-}
-impl StackAlloc {
-    /// returns a new StackAlloc that can fit both of the supplied
-    #[must_use]
-    pub fn merge(self, other: Self) -> Self {
-        Self {
-            layout: Layout {
-                size: self.layout.size.max(other.layout.size),
-                align: self.layout.align.max(other.layout.align),
-            },
-        }
-    }
-}
-
 pub struct IselCtx<'a, I: McInst> {
     pub main_module: ModuleId,
     pub regs: Slots<MCReg>,
@@ -228,7 +184,6 @@ pub struct IselCtx<'a, I: McInst> {
     use_counts: UseCounts,
     pub state: &'a mut BackendState,
     next_blocks: Box<[Option<BlockId>]>,
-    pub stack_slots: &'a DHashMap<Ref, u32>,
 }
 impl<'a, I: McInst> IselCtx<'a, I> {
     pub fn new(
@@ -241,7 +196,6 @@ impl<'a, I: McInst> IselCtx<'a, I> {
         target: &'a target::Target,
         state: &'a mut BackendState,
         block_graph: &BlockGraph<FunctionIr>,
-        stack_slots: &'a DHashMap<Ref, u32>,
     ) -> Self {
         let use_counts = UseCounts::compute(ir, env);
         let mut next_blocks: Box<[Option<BlockId>]> = vec![None; ir.block_ids().len()].into();
@@ -260,7 +214,6 @@ impl<'a, I: McInst> IselCtx<'a, I> {
             target,
             state,
             next_blocks,
-            stack_slots,
         }
     }
 

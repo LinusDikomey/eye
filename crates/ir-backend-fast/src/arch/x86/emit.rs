@@ -1,6 +1,10 @@
 use ir::{BlockId, FunctionId, GlobalId, TypedInstruction, parameter_types::Int32};
 
-use crate::{Emit, Relocation, Size, arch::x86::isa::RegClass, emit::Emitter};
+use crate::{
+    Emit, Relocation, Size,
+    arch::x86::isa::{RegClass, RegOffset},
+    emit::Emitter,
+};
 
 use super::isa::{Reg, X86};
 
@@ -434,7 +438,7 @@ fn inst_rm(
     size: Size,
     opcode_8: &[u8],
     opcode: &[u8],
-    (reg_val, reg_ptr, off, index_reg, scale): (Reg, Reg, Int32, Reg, Int32),
+    (reg_val, RegOffset(reg_ptr, off), index_reg, scale): (Reg, RegOffset, Reg, Int32),
 ) {
     if size == Size::S16 {
         text.push(P16);
@@ -489,7 +493,7 @@ fn inst_mr(
     size: Size,
     opcode_8: &[u8],
     opcode: &[u8],
-    (reg_ptr, off, index, scale, reg_val): (Reg, Int32, Reg, Int32, Reg),
+    (ptr_offset, index, scale, reg_val): (RegOffset, Reg, Int32, Reg),
 ) {
     // encoded exactly the same way, just swap the arguments around correctly
     inst_rm(
@@ -497,7 +501,7 @@ fn inst_mr(
         size,
         opcode_8,
         opcode,
-        (reg_val, reg_ptr, off, index, scale),
+        (reg_val, ptr_offset, index, scale),
     );
 }
 
@@ -595,8 +599,7 @@ enum OffsetClass {
     DWord(i32),
 }
 impl OffsetClass {
-    fn from_imm(value: u32) -> Self {
-        let value = value as i32;
+    fn from_imm(value: i32) -> Self {
         if value == 0 {
             Self::Zero
         } else if let Ok(b) = value.try_into() {

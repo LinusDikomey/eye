@@ -1,11 +1,13 @@
 use std::fmt;
 
-use ir::{BlockId, MCReg, ModuleOf, mc::Abi, modify::IrModify, pipeline::FunctionPass};
-
-use crate::{
-    BackendState,
-    arch::x86::{Reg, X86},
+use ir::{
+    ArgumentMut, BlockId, MCReg, ModuleOf,
+    mc::{Abi, BackendState},
+    modify::IrModify,
+    pipeline::FunctionPass,
 };
+
+use crate::arch::x86::{Reg, X86};
 
 pub struct PrologueEpilogueInsertion {
     pub x86: ModuleOf<X86>,
@@ -32,6 +34,50 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
         }
         let mut ir = IrModify::new(ir);
 
+        // TODO(cleanup): a bunch of code duplication with arm::stack
+        let mut stack_size: u64 = state.call_size;
+        let mut max_align = 1;
+        let stack_offsets: Box<[_]> = state
+            .stack_slots
+            .iter()
+            .map(|alloc| {
+                max_align = max_align.max(alloc.layout.align.get());
+                stack_size = stack_size.next_multiple_of(alloc.layout.size);
+                let start = stack_size;
+                stack_size += alloc.layout.size;
+                start
+            })
+            .collect();
+
+        let mut leaf = true;
+
+        for r in ir.refs() {
+            if let Some(inst) = ir.get_inst(r).as_module(self.x86)
+                && inst.op().is_call()
+            {
+                leaf = false;
+            }
+            for arg in ir.args_mut(r, env) {
+                let ArgumentMut::MCRegOffset(_usage, imm, reg, offset) = arg else {
+                    continue;
+                };
+                let Some(slot) = reg.stack_slot() else {
+                    continue;
+                };
+                let slot_offset = stack_offsets[slot.idx()];
+
+                let new_offset = i64::from(*offset).saturating_add(slot_offset as i64);
+                let Some(new_fitting) = i32::try_from(new_offset)
+                    .ok()
+                    .and_then(|new| imm.fits(new).then_some(new))
+                else {
+                    todo!("handle large stack offsets not fitting into the immediate")
+                };
+                *reg = MCReg::from_phys(Reg::rsp);
+                *offset = new_fitting;
+            }
+        }
+
         let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
         let to_save = used_regs & self.abi.callee_saved() & !(Reg::rsp.bit() | Reg::rbp.bit());
 
@@ -44,19 +90,22 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
             .count() as u32
             * 8;
 
-        if state.stack_size > 0 {
+        if stack_size > 0 {
             ir.add_before(env, start, x86.push_r64(MCReg::from_phys(Reg::rbp)));
             ir.add_before(
                 env,
                 start,
                 x86.mov_rr64(MCReg::from_phys(Reg::rbp), MCReg::from_phys(Reg::rsp)),
             );
-            let final_stack_size = (state.stack_size + callee_saved_size).next_multiple_of(16);
-            state.stack_size = final_stack_size - callee_saved_size;
+            let final_stack_size = (stack_size + u64::from(callee_saved_size)).next_multiple_of(16);
+            stack_size = final_stack_size - u64::from(callee_saved_size);
             ir.add_before(
                 env,
                 start,
-                x86.sub_ri64(MCReg::from_phys(Reg::rsp), state.stack_size),
+                x86.sub_ri64(
+                    MCReg::from_phys(Reg::rsp),
+                    stack_size.try_into().expect("todo: large stack sizes"),
+                ),
             );
         }
 
@@ -78,11 +127,14 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
                         ir.add_before(env, r, x86.pop_r64(MCReg::from_phys(reg)));
                     }
                 }
-                if state.stack_size != 0 {
+                if stack_size != 0 {
                     ir.add_before(
                         env,
                         r,
-                        x86.add_ri64(MCReg::from_phys(Reg::rsp), state.stack_size),
+                        x86.add_ri64(
+                            MCReg::from_phys(Reg::rsp),
+                            stack_size.try_into().expect("todo: large stack sizes"),
+                        ),
                     );
                     ir.add_before(env, r, x86.pop_r64(MCReg::from_phys(Reg::rbp)));
                 }

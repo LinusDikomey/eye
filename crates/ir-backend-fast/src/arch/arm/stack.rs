@@ -1,16 +1,15 @@
 use core::fmt;
 
 use ir::{
-    ArgumentMut, BlockId, MCReg, MCRegOffset, ModuleOf, mc::Abi, modify::IrModify,
+    ArgumentMut, BlockId, MCReg, MCRegOffset, ModuleOf,
+    mc::{Abi, BackendState},
+    modify::IrModify,
     pipeline::FunctionPass,
 };
 
-use crate::{
-    BackendState,
-    arch::arm::{
-        abi,
-        isa::{Arm, Reg},
-    },
+use crate::arch::arm::{
+    abi,
+    isa::{Arm, Reg},
 };
 
 pub struct StackFrameHandling {
@@ -35,10 +34,7 @@ impl FunctionPass<BackendState> for StackFrameHandling {
         let mut ir = IrModify::new(ir);
         let mut stack_size: u64 = 0;
         let mut max_align = 1;
-        debug_assert_eq!(
-            state.stack_size, 0,
-            "Legacy stack size shouldn't be used in arm backend"
-        );
+
         let stack_offsets: Box<[_]> = state
             .stack_slots
             .iter()
@@ -66,8 +62,8 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                 };
                 let slot_offset = stack_offsets[slot.idx()];
 
-                let new_offset = u64::from(*offset).saturating_add(slot_offset);
-                let Some(new_fitting) = u32::try_from(new_offset)
+                let new_offset = i64::from(*offset).saturating_add(slot_offset as i64);
+                let Some(new_fitting) = i32::try_from(new_offset)
                     .ok()
                     .and_then(|new| imm.fits(new).then_some(new))
                 else {
@@ -108,7 +104,8 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                 ir.add_before(
                     env,
                     start,
-                    self.arm.stp64(x29, x30, MCRegOffset(sp, sp_decrement - 16)),
+                    self.arm
+                        .stp64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                 );
                 ir.add_before(env, start, self.arm.add_i64(x29, sp, sp_decrement - 16));
             }
@@ -125,7 +122,8 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                         ir.add_before(
                             env,
                             r,
-                            self.arm.ldp64(x29, x30, MCRegOffset(sp, sp_decrement - 16)),
+                            self.arm
+                                .ldp64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                         );
                     }
                     ir.add_before(env, r, self.arm.add_i64(sp, sp, sp_decrement));

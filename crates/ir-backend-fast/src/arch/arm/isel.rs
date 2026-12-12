@@ -5,7 +5,7 @@ use ir::{
     BlockGraph, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, Ref, StackSlot,
     TypeId, Types,
     dialect::Mem,
-    mc::Mc,
+    mc::{BackendState, Mc},
     modify::{Insert, IrModify},
     rewrite::{ReverseRewriteOrder, Rewrite},
     slots::Slots,
@@ -26,7 +26,7 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
         main_module: ir::ModuleId,
         abi: &'static dyn ir::mc::Abi<Arm>,
         target: &target::Target,
-        state: &mut crate::BackendState,
+        state: &mut BackendState,
     ) -> ir::FunctionIr {
         let body = body.clone();
         let block_graph = BlockGraph::calculate(&body, env);
@@ -42,7 +42,7 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
 
                 let slot = state.new_stack_slot(layout);
                 let reg = regs.get_one_mut(r);
-                *reg = ir.new_reg::<Reg>(RegClass::GP32);
+                *reg = ir.new_reg::<Reg>(RegClass::GP64);
                 ir.replace(
                     env,
                     r,
@@ -70,10 +70,8 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
         }
 
         let args = ir.get_block_args(BlockId::ENTRY);
-        abi.implement_params(args, &mut ir, env, self.mc, self.arm, types, &regs);
+        abi.implement_params(args, &mut ir, env, self.mc, self.arm, types, &regs, state);
 
-        // legacy stack slots not used by this isel
-        let stack_slots = DHashMap::default();
         let mut ctx = IselCtx::new(
             main_module,
             env,
@@ -84,7 +82,6 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
             target,
             state,
             &block_graph,
-            &stack_slots,
         );
 
         ir::rewrite::rewrite_in_place(
@@ -165,11 +162,11 @@ ir::visitor! {
 
     };
     (%r = cf.Ret value) => {
-        ctx.abi.implement_return(value, ir, env, mc, arm, types, &ctx.regs, r);
+        ctx.abi.implement_return(value, ir, env, mc, arm, types, &ctx.regs, r, ctx.state);
     };
     (%r = _) => {
         if inst.module() == ctx.main_module {
-            ctx.abi.implement_call(r, ir, env, mc, arm, types, &ctx.regs, false);
+            ctx.abi.implement_call(r, ir, env, mc, arm, types, &ctx.regs, false, ctx.state);
             let function_id = inst.function_id();
             ir.replace(env, r, arm.bl_function(function_id));
         } else if inst.module() != dialects.arm.id() {
@@ -302,13 +299,13 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldp64(regs[0], regs[1], MCRegOffset(ptr, offset as u32)),
+                            arm.ldp64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
                         );
                     } else {
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.stp64(regs[0], regs[1], MCRegOffset(ptr, offset as u32)),
+                            arm.stp64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
                         );
                     }
                 }

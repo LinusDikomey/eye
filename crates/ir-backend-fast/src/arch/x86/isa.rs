@@ -1,7 +1,7 @@
 use std::ops;
 
 use ir::{
-    Usage,
+    Imm, Usage,
     mc::{Abi, McInst, Register},
 };
 
@@ -168,6 +168,8 @@ impl RegBits {
     }
 }
 
+const I32: Imm = Imm::new(32, true, 1);
+
 ir::instructions! {
     X86 "x86" X86Insts
 
@@ -206,15 +208,15 @@ ir::instructions! {
     mov_rr32 to: MCReg(Usage::Def) from: MCReg(Usage::Use);
     mov_rr64 to: MCReg(Usage::Def) from: MCReg(Usage::Use);
 
-    mov_rm8  to: MCReg(Usage::Def) from: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
-    mov_rm16 to: MCReg(Usage::Def) from: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
-    mov_rm32 to: MCReg(Usage::Def) from: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
-    mov_rm64 to: MCReg(Usage::Def) from: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
+    mov_rm8  to: MCReg(Usage::Def) from: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
+    mov_rm16 to: MCReg(Usage::Def) from: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
+    mov_rm32 to: MCReg(Usage::Def) from: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
+    mov_rm64 to: MCReg(Usage::Def) from: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
 
-    mov_mr8  to: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
-    mov_mr16 to: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
-    mov_mr32 to: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
-    mov_mr64 to: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
+    mov_mr8  to: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
+    mov_mr16 to: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
+    mov_mr32 to: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
+    mov_mr64 to: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32 from: MCReg(Usage::Use);
 
     ret0 !terminator;
     ret64 !terminator;
@@ -339,8 +341,8 @@ ir::instructions! {
     xor_ri32 reg: MCReg(Usage::DefUse) imm: Int32;
     xor_ri64 reg: MCReg(Usage::DefUse) imm: Int32;
 
-    lea_rm32 to: MCReg(Usage::Def) addr: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
-    lea_rm64 to: MCReg(Usage::Def) addr: MCReg(Usage::Use) offset: Int32 index: MCReg(Usage::Use) scale: Int32;
+    lea_rm32 to: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
+    lea_rm64 to: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I32) index: MCReg(Usage::Use) scale: Int32;
     lea_function to: MCReg(Usage::Def) function: FunctionId;
     lea_global to: MCReg(Usage::Def) global: GlobalId;
 
@@ -555,5 +557,9 @@ impl McInst for X86 {
 impl X86 {
     pub fn is_ret(&self) -> bool {
         matches!(self, Self::ret0 | Self::ret64 | Self::ret128)
+    }
+
+    pub fn is_call(&self) -> bool {
+        matches!(self, Self::call_function | Self::call_r64)
     }
 }

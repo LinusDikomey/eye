@@ -393,9 +393,9 @@ impl<'a, R: Register> fmt::Display for InstructionDisplay<'a, R> {
                     if imm_val == 0 {
                         write!(f, "]")?;
                     } else if imm.signed {
-                        write!(f, " + {}]", imm_val as i32)?;
-                    } else {
                         write!(f, " + {}]", imm_val)?;
+                    } else {
+                        write!(f, " + {}]", imm_val as u32)?;
                     }
                 }
             }

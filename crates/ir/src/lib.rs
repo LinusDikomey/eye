@@ -10,6 +10,7 @@ use std::{
 
 use color_format::cwrite;
 
+pub mod abi;
 pub mod block_graph;
 pub mod builder;
 pub mod dialect;
@@ -264,6 +265,14 @@ impl Refs {
     pub fn count(self) -> u32 {
         self.count
     }
+
+    pub fn skip(&self, count: u32) -> Self {
+        assert!(count <= self.count);
+        Self {
+            idx: self.idx + count,
+            count: self.count() - count,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -355,7 +364,7 @@ impl MCReg {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct MCRegOffset(pub MCReg, pub u32);
+pub struct MCRegOffset(pub MCReg, pub i32);
 impl MCRegOffset {}
 
 pub struct StackSlot(u32);
@@ -383,7 +392,7 @@ pub struct Function {
     pub name: Box<str>,
     // TODO: rethink type storage of function, especially with parameters vs content
     types: Types,
-    params: Vec<Parameter>,
+    params: Box<[Parameter]>,
     varargs: Option<Parameter>,
     flags: InstFlags,
     return_type: Option<TypeId>,
@@ -401,7 +410,7 @@ impl Function {
         Self {
             name: name.into(),
             types: Types::new(),
-            params: Vec::new(),
+            params: Box::new([]),
             varargs: None,
             flags: InstFlags::default(),
             return_type: None,
@@ -448,7 +457,7 @@ impl Function {
     pub fn declare_inst(
         name: impl Into<Box<str>>,
         types: Types,
-        params: Vec<Parameter>,
+        params: Box<[Parameter]>,
         attrs: InstAttrs,
     ) -> Self {
         Self {
@@ -1147,7 +1156,7 @@ pub enum ArgumentMut<'a> {
         idx: &'a mut u32,
     },
     MCReg(Usage, &'a mut MCReg),
-    MCRegOffset(Usage, Imm, &'a mut MCReg, &'a mut u32),
+    MCRegOffset(Usage, Imm, &'a mut MCReg, &'a mut i32),
 }
 
 /// how many arguments are stored inline with each instruction.
@@ -1193,7 +1202,9 @@ impl<'a, 'args> Iterator for ArgsIter<'a, 'args> {
                 idx: arg(),
             }),
             Parameter::MCReg(_) => Argument::MCReg(MCReg(arg())),
-            Parameter::MCRegOffset(_, _) => Argument::MCRegOffset(MCRegOffset(MCReg(arg()), arg())),
+            Parameter::MCRegOffset(_, _) => {
+                Argument::MCRegOffset(MCRegOffset(MCReg(arg()), arg() as i32))
+            }
         })
     }
 }
@@ -1425,7 +1436,7 @@ impl<'a> Iterator for ArgIterMut<'a> {
                 usage,
                 imm,
                 unsafe { transmute(self.storage.next().unwrap()) },
-                self.storage.next().unwrap(),
+                unsafe { transmute(self.storage.next().unwrap()) },
             ),
         })
     }
@@ -1469,7 +1480,7 @@ impl DoubleEndedIterator for ArgIterMut<'_> {
                 transmute(self.storage.next_back().unwrap())
             }),
             Parameter::MCRegOffset(usage, imm) => {
-                let imm_val = self.storage.next_back().unwrap();
+                let imm_val = unsafe { transmute(self.storage.next_back().unwrap()) };
                 let reg = unsafe { transmute(self.storage.next_back().unwrap()) };
                 ArgumentMut::MCRegOffset(usage, imm, reg, imm_val)
             }
@@ -1588,8 +1599,9 @@ impl Imm {
     pub const U32: Self = Self::new(32, false, 1);
     pub const I32: Self = Self::new(32, true, 1);
 
-    pub fn fits(self, n: u32) -> bool {
-        if !n.is_multiple_of(u32::from(self.align)) {
+    pub fn fits(self, n: i32) -> bool {
+        let without_sign = if n < 0 { (-n) as u64 } else { n as u64 };
+        if !without_sign.is_multiple_of(u64::from(self.align)) {
             return false;
         }
         if self.bits >= 32 {
@@ -1598,16 +1610,20 @@ impl Imm {
         if self.signed {
             let min = -(1i32 << (self.bits - 1));
             let max = (1i32 << (self.bits - 1)) - 1;
-            (min..=max).contains(&(n as i32))
+            (min..=max).contains(&n)
         } else {
-            n < (1u32 << self.bits as u32)
+            if n < 0 {
+                return false;
+            }
+            (n as u32) < (1u32 << self.bits as u32)
         }
     }
 
     /// Validates that the number fits, then divides by align
     /// and shifts the sign bit to the correct position
-    pub fn encode(self, n: u32) -> Option<u32> {
+    pub fn encode(self, n: i32) -> Option<u32> {
         self.fits(n).then(|| {
+            let n = n as u32;
             let n = n / u32::from(self.align);
             let final_bits = self.bits - self.align.ilog2() as u8;
             if self.signed && final_bits < 32 {
@@ -1916,7 +1932,7 @@ macro_rules! instructions {
                             $crate::Function::declare_inst(
                                  stringify!($instruction),
                                  $crate::Types::new(),
-                                 vec![ $( $crate::Parameter::$arg $(( $($arg_param),* ))*, )* ],
+                                 vec![ $( $crate::Parameter::$arg $(( $($arg_param),* ))*, )* ].into_boxed_slice(),
                                  attrs,
                             )
                         },

@@ -137,7 +137,7 @@ pub fn emit(
                             let encoded_offset = target_offset
                                 .checked_signed_diff(offset)
                                 .and_then(|i| i32::try_from(i).ok())
-                                .and_then(|i| Imm::new(28, true, 4).encode(i as u32))
+                                .and_then(|i| Imm::new(28, true, 4).encode(i))
                                 .expect("Function call is out of range for imm26 offset");
 
                             let inst_bytes = &mut text[offset as usize..offset as usize + 4];

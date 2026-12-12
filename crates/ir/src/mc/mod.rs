@@ -16,10 +16,12 @@ use crate::Argument;
 use crate::Environment;
 use crate::FunctionId;
 use crate::Inst;
+use crate::Layout;
 use crate::MCReg;
 use crate::MCRegOffset;
 use crate::ModuleOf;
 use crate::Ref;
+use crate::StackSlot;
 use crate::TypeId;
 use crate::modify::IrModify;
 use std::hash::Hash;
@@ -146,4 +148,40 @@ pub fn used_physical_registers<R: Register>(ir: &IrModify, env: &Environment) ->
         }
     }
     bits
+}
+
+#[derive(Default)]
+pub struct BackendState {
+    pub stack_slots: Vec<StackAlloc>,
+    /// additional stack space needed for call memory slots
+    pub call_size: u64,
+}
+impl BackendState {
+    /// returns a fresh stack slot holding the supplied layout
+    pub fn new_stack_slot(&mut self, layout: Layout) -> StackSlot {
+        let slot = StackSlot::new(self.stack_slots.len() as u32);
+        self.stack_slots.push(StackAlloc { layout });
+        slot
+    }
+
+    pub fn require_call_space(&mut self, size: u64) {
+        self.call_size = self.call_size.max(size);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct StackAlloc {
+    pub layout: Layout,
+}
+impl StackAlloc {
+    /// returns a new StackAlloc that can fit both of the supplied allocations
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            layout: Layout {
+                size: self.layout.size.max(other.layout.size),
+                align: self.layout.align.max(other.layout.align),
+            },
+        }
+    }
 }

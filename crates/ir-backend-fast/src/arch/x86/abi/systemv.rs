@@ -1,8 +1,9 @@
 use std::convert::Infallible;
 
 use ir::{
-    Argument, BlockId, Environment, MCReg, ModuleOf, Primitive, PrimitiveInfo, Ref, Type, Types,
-    mc::{Mc, parallel_copy},
+    Argument, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, PrimitiveInfo, Ref,
+    Type, Types,
+    mc::{BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     slots::Slots,
 };
@@ -123,6 +124,7 @@ impl Abi<X86> for SystemV {
         x86: ModuleOf<X86>,
         types: &Types,
         regs: &ir::slots::Slots<MCReg>,
+        _state: &mut BackendState,
     ) {
         let before = Ref::index(ir.get_block(BlockId::ENTRY).body_idx);
         let mut integer_regs = ABI_PARAM_REGISTERS_INTEGER.into_iter();
@@ -165,6 +167,7 @@ impl Abi<X86> for SystemV {
         types: &Types,
         regs: &Slots<MCReg>,
         skip_first_arg: bool,
+        state: &mut BackendState,
     ) {
         // first insert values into call registers
         {
@@ -180,16 +183,116 @@ impl Abi<X86> for SystemV {
                 })
                 .skip(skip_first_arg as usize);
             let mut integer_regs = ABI_PARAM_REGISTERS_INTEGER.into_iter();
+            let mut stack_offset = 0;
             // PERF: collecting here to not borrow ir
             let args: Box<[Ref]> = args.collect();
             for arg in args {
-                let classify = classify(types, types[ir.get_ref_ty(arg)], env.primitives());
+                let arg_ty = types[ir.get_ref_ty(arg)];
+                let arg_layout = ir::type_layout(arg_ty, types, env.primitives());
+                let classify = classify(types, arg_ty, env.primitives());
                 let [a, b] = classify;
                 let a_reg = match a {
                     AbiClass::None => None,
-                    AbiClass::Integer => integer_regs.next().map(|r| r[0]),
+                    AbiClass::Integer if let Some(r) = integer_regs.next() => Some(r[0]),
                     AbiClass::Sse => todo!("float params"),
-                    AbiClass::Memory => todo!("handle memory params"),
+                    AbiClass::Integer | AbiClass::Memory => {
+                        debug_assert!(matches!(b, AbiClass::Memory | AbiClass::None));
+                        regs.visit_primitive_slots::<!, _>(
+                            arg,
+                            arg_ty,
+                            types,
+                            env.primitives(),
+                            |regs, primitive, offset| {
+                                match primitive {
+                                    Primitive::I1 | Primitive::I8 | Primitive::U8 => {
+                                        ir.add_before(
+                                            env,
+                                            call_inst,
+                                            x86.mov_mr8(
+                                                MCRegOffset(
+                                                    MCReg::from_phys(Reg::rsp),
+                                                    (stack_offset + offset).try_into().unwrap(),
+                                                ),
+                                                MCReg::from_phys(Reg::none),
+                                                0,
+                                                regs[0],
+                                            ),
+                                        );
+                                    }
+                                    Primitive::I16 | Primitive::U16 => {
+                                        ir.add_before(
+                                            env,
+                                            call_inst,
+                                            x86.mov_mr16(
+                                                MCRegOffset(
+                                                    MCReg::from_phys(Reg::rsp),
+                                                    (stack_offset + offset).try_into().unwrap(),
+                                                ),
+                                                MCReg::from_phys(Reg::none),
+                                                1,
+                                                regs[0],
+                                            ),
+                                        );
+                                    }
+                                    Primitive::I32 | Primitive::U32 | Primitive::F32 => {
+                                        ir.add_before(
+                                            env,
+                                            call_inst,
+                                            x86.mov_mr32(
+                                                MCRegOffset(
+                                                    MCReg::from_phys(Reg::rsp),
+                                                    (stack_offset + offset).try_into().unwrap(),
+                                                ),
+                                                MCReg::from_phys(Reg::none),
+                                                1,
+                                                regs[0],
+                                            ),
+                                        );
+                                    }
+                                    Primitive::I64
+                                    | Primitive::U64
+                                    | Primitive::F64
+                                    | Primitive::Ptr => {
+                                        ir.add_before(
+                                            env,
+                                            call_inst,
+                                            x86.mov_mr64(
+                                                MCRegOffset(
+                                                    MCReg::from_phys(Reg::rsp),
+                                                    (stack_offset + offset).try_into().unwrap(),
+                                                ),
+                                                MCReg::from_phys(Reg::none),
+                                                1,
+                                                regs[0],
+                                            ),
+                                        );
+                                    }
+                                    Primitive::I128 | Primitive::U128 => {
+                                        for (r, reg_offset) in [(regs[0], 0), (regs[1], 8)] {
+                                            ir.add_before(
+                                                env,
+                                                call_inst,
+                                                x86.mov_mr64(
+                                                    MCRegOffset(
+                                                        MCReg::from_phys(Reg::rsp),
+                                                        (stack_offset + offset + reg_offset)
+                                                            .try_into()
+                                                            .unwrap(),
+                                                    ),
+                                                    MCReg::from_phys(Reg::none),
+                                                    1,
+                                                    r,
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            },
+                        );
+                        stack_offset += arg_layout.size.next_multiple_of(8);
+                        continue; // argument is fully handled
+                    }
                 };
                 let b_reg = match b {
                     AbiClass::None => None,
@@ -199,6 +302,7 @@ impl Abi<X86> for SystemV {
                 };
                 insert_regs(call_inst, ir, env, mc, x86, types, regs, arg, a_reg, b_reg);
             }
+            state.require_call_space(stack_offset);
             if varargs {
                 // al stores the number of vector registers used, zero it out since we don't currently
                 // support them
@@ -252,6 +356,7 @@ impl Abi<X86> for SystemV {
         types: &Types,
         regs: &ir::slots::Slots<MCReg>,
         r: ir::Ref,
+        _state: &mut BackendState,
     ) {
         if value == ir::Ref::UNIT {
             ir.replace(env, r, x86.ret0());

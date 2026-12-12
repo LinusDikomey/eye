@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use ir::{
     Argument, BlockId, Environment, MCReg, ModuleOf, Primitive, PrimitiveInfo, Ref, Type, Types,
-    mc::{Abi, Mc, parallel_copy},
+    mc::{Abi, BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     slots::Slots,
 };
@@ -25,6 +25,7 @@ impl Abi<Arm> for ArmAbi {
         i: ModuleOf<Arm>,
         types: &ir::Types,
         regs: &ir::slots::Slots<ir::MCReg>,
+        _state: &mut BackendState,
     ) {
         let before = Ref::index(ir.get_block(BlockId::ENTRY).body_idx);
         let mut param_alloc = ParamAllocator::new();
@@ -55,6 +56,7 @@ impl Abi<Arm> for ArmAbi {
         types: &ir::Types,
         regs: &ir::slots::Slots<ir::MCReg>,
         skip_first_arg: bool,
+        _state: &mut BackendState,
     ) {
         let inst = ir.get_inst(call_inst);
         let args = ir
@@ -109,6 +111,7 @@ impl Abi<Arm> for ArmAbi {
         types: &ir::Types,
         regs: &ir::slots::Slots<ir::MCReg>,
         r: Ref,
+        _state: &mut BackendState,
     ) {
         let location = classify(types, types[ir.get_ref_ty(value)], env.primitives());
         let mut alloc = ParamAllocator::new();

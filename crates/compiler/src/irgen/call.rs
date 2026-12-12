@@ -40,8 +40,24 @@ pub fn gen_call(
             };
             return irgen::intrinsics::call_intrinsic(ctx, intrinsic, &arg_refs, return_ty);
         }
+
+        let use_sret = ir::abi::is_returned_via_sret(
+            &ctx.compiler.target,
+            &ctx.builder.types,
+            ctx.builder.env.primitives(),
+            return_ty,
+        );
+
         // PERF: make it possible to write refs directly into the ir to avoid collecting here
+        // or reuse the buffer across invocations
         let mut arg_refs = Vec::new();
+
+        if use_sret {
+            let return_ty_id = ctx.builder.types.add(return_ty);
+            let sret_decl = ctx.builder.append(mem.Decl(return_ty_id, ctx.ptr_ty));
+            arg_refs.push(sret_decl);
+        }
+
         gen_args(ctx, &mut arg_refs, args, arg_types, callconv)?;
         let call_generics = call_generics
             .iter()
@@ -88,11 +104,17 @@ pub fn gen_args(
     arg_types: LocalTypeIds,
     callconv: CallConv,
 ) -> Result<()> {
+    let pass_arg = |_ctx: &mut Ctx, ir_args: &mut Vec<Ref>, value: Ref| {
+        // if memory parameter passing ever gets moved to the frontend, it can easily
+        // be implemented here
+        ir_args.push(value);
+    };
     match callconv {
         CallConv::Eye => {
             ir_args.reserve(args.count as usize);
             for arg in args.iter() {
-                ir_args.push(lower(ctx, arg)?);
+                let arg_ref = lower(ctx, arg)?;
+                pass_arg(ctx, ir_args, arg_ref);
             }
         }
         CallConv::FnTrait => {
@@ -100,7 +122,7 @@ pub fn gen_args(
             let first = lower(ctx, args.nth(0).unwrap())?;
             // unit self argument is always skipped in fn_trait callconv
             if first != Ref::UNIT {
-                ir_args.push(first);
+                pass_arg(ctx, ir_args, first);
             }
             let TypeFull::Tuple {
                 members: args_tuple_types,
@@ -130,14 +152,23 @@ pub fn gen_args(
                 let arg = ctx
                     .builder
                     .append(ctx.dialects.tuple.MemberValue(args_tuple, i, ty));
-                ir_args.push(arg);
+                pass_arg(ctx, ir_args, arg);
             }
         }
     }
     Ok(())
 }
 
-pub fn assign_args_to_vars(ctx: &mut Ctx, params: Refs, callconv: CallConv) -> Result<()> {
+pub fn assign_args_to_vars(ctx: &mut Ctx, mut params: Refs, callconv: CallConv) -> Result<()> {
+    let has_sret = ir::abi::is_returned_via_sret(
+        &ctx.compiler.target,
+        &ctx.builder.types,
+        ctx.builder.env.primitives(),
+        ctx.builder.types[ctx.return_ty],
+    );
+    if has_sret {
+        params = params.skip(1);
+    }
     match callconv {
         CallConv::Eye => {
             debug_assert_eq!(params.count(), ctx.hir.params.len() as _);

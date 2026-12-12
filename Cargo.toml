@@ -1,20 +1,24 @@
 [workspace]
 
 members = [
+    # core compiler
     "crates/eye",
     "crates/compiler",
-    "crates/id",
-    "crates/dmap",
-    "crates/ir",
-    "crates/eye-lsp",
-    "crates/ir-backend-llvm",
-    "crates/ir-backend-fast",
     "crates/parser",
     "crates/error",
     "crates/token",
-    "crates/format",
+    # helper definitions/data structures
+    "crates/id",
+    "crates/dmap",
     "crates/segment-list",
     "crates/target",
+    # ir, backends
+    "crates/ir",
+    "crates/ir-backend-llvm",
+    "crates/ir-backend-fast",
+    # tooling
+    "crates/format",
+    "crates/eye-lsp",
 ]
 default-members = ["crates/eye"]
 

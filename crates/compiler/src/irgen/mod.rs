@@ -121,12 +121,23 @@ pub fn declare_function(
         },
     )
     .ok_or(InvalidTypeError)?;
-    let return_type = types.add(return_type);
+
+    let sret: Option<ir::TypeId> =
+        ir::abi::is_returned_via_sret(&compiler.target, &types, ir.primitives(), return_type)
+            .then_some(ir::TypeId::PTR);
+
+    let return_type = if sret.is_some() {
+        ir::TypeId::UNIT
+    } else {
+        types.add(return_type)
+    };
+
+    let params = sret.into_iter().chain(params.iter());
 
     Ok(ir::Function::declare(
         name,
         types,
-        params.iter(),
+        params,
         checked.varargs,
         return_type,
     ))

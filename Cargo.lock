@@ -309,6 +309,7 @@ dependencies = [
  "dmap",
  "segment-list",
  "strum",
+ "target",
  "tracing",
 ]
 

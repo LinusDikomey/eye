@@ -304,7 +304,7 @@ fn encode_arg(
                 "Written MCRegOffset immediate value {} doesn't fit into {imm}",
                 ro.1
             );
-            (ro.0.0, Some(ro.1))
+            (ro.0.0, Some(ro.1 as u32))
         }
         _ => panic!("argument was of unexpected kind, expected {param:?}"),
     };

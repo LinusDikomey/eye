@@ -1,18 +1,17 @@
 use std::convert::Infallible;
 
-use dmap::DHashMap;
 use ir::{
-    BlockGraph, BlockId, Environment, FunctionId, FunctionIr, IntoArgs, Layout, MCReg, ModuleId,
-    ModuleOf, Primitive, Ref, Type, TypeId, Types,
+    BlockGraph, BlockId, Environment, FunctionId, FunctionIr, IntoArgs, Layout, MCReg, MCRegOffset,
+    ModuleId, ModuleOf, Primitive, Ref, StackSlot, Type, TypeId, Types,
     dialect::{Arith, Mem, Tuple},
-    mc::{Abi, Mc, parallel_copy},
+    mc::{Abi, BackendState, Mc, parallel_copy},
     modify::IrModify,
     rewrite::{ReverseRewriteOrder, Rewrite},
     slots::{self, Slots},
 };
 
 use crate::{
-    ArithClass, BackendState, IselCtx, Size,
+    ArithClass, IselCtx, Size,
     arch::x86::{Reg, X86, isa::RegClass},
     arith_class, int_size_of_ref, primitive_of_ref,
 };
@@ -31,29 +30,36 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
         target: &target::Target,
         state: &mut BackendState,
     ) -> FunctionIr {
-        let mut body = body.clone();
+        let body = body.clone();
 
         let block_graph = BlockGraph::calculate(&body, env);
         let mut regs = Slots::with_default(&body, types, MCReg::from_virt(0));
-        let mut stack_slots = DHashMap::default();
+        let mut ir = IrModify::new(body);
         for &block in block_graph.postorder().iter().rev() {
-            for r in body
+            for r in ir
                 .get_block_args(block)
                 .iter()
-                .chain(body.get_block_refs(block).iter())
+                .chain(ir.get_original_block_refs(block).iter())
             {
                 // allocate stack for Decls
-                if let Some(inst) = body.get_inst(r).as_module(self.mem)
+                if let Some(inst) = ir.get_inst(r).as_module(self.mem)
                     && inst.op() == Mem::Decl
                 {
-                    let decl_ty: TypeId = body.typed_args(&inst);
+                    let decl_ty: TypeId = ir.typed_args(&inst);
                     let layout = ir::type_layout(types[decl_ty], types, env.primitives());
-                    stack_slots.insert(r, state.legacy_alloc_stack(layout));
-                } else if let Some(inst) = body.get_inst(r).as_module(self.tuple) {
+                    let slot = state.new_stack_slot(layout);
+                    let reg = regs.get_one_mut(r);
+                    *reg = ir.new_reg::<Reg>(RegClass::GP64);
+                    ir.replace(
+                        env,
+                        r,
+                        self.mc.StackValue(*reg, slot.into_inner(), TypeId::PTR),
+                    );
+                } else if let Some(inst) = ir.get_inst(r).as_module(self.tuple) {
                     match inst.op() {
                         Tuple::MemberValue => {
-                            let (tuple, i): (Ref, u32) = body.typed_args(&inst);
-                            let tuple_ty = types[body.get_ref_ty(tuple)];
+                            let (tuple, i): (Ref, u32) = ir.typed_args(&inst);
+                            let tuple_ty = types[ir.get_ref_ty(tuple)];
                             let Type::Tuple(elems) = tuple_ty else {
                                 unreachable!()
                             };
@@ -76,8 +82,8 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
                             );
                         }
                         Tuple::InsertMember => {
-                            let (tuple, i, value): (Ref, u32, Ref) = body.typed_args(&inst);
-                            let tuple_ty = types[body.get_ref_ty(tuple)];
+                            let (tuple, i, value): (Ref, u32, Ref) = ir.typed_args(&inst);
+                            let tuple_ty = types[ir.get_ref_ty(tuple)];
                             let Type::Tuple(elems) = tuple_ty else {
                                 unreachable!()
                             };
@@ -112,20 +118,18 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
                 }
                 _ = regs.visit_primitive_slots_mut::<Infallible, _>(
                     r,
-                    types[body.get_ref_ty(r)],
+                    types[ir.get_ref_ty(r)],
                     types,
                     env.primitives(),
                     |regs, p, _offset| {
                         use Primitive as P;
                         match p {
-                            P::I1 | P::I8 | P::U8 => regs[0] = body.new_reg::<Reg>(RegClass::GP8),
-                            P::I16 | P::U16 => regs[0] = body.new_reg::<Reg>(RegClass::GP16),
-                            P::I32 | P::U32 => regs[0] = body.new_reg::<Reg>(RegClass::GP32),
-                            P::I64 | P::U64 | P::Ptr => {
-                                regs[0] = body.new_reg::<Reg>(RegClass::GP64)
-                            }
-                            P::F32 => regs[0] = body.new_reg::<Reg>(RegClass::F32),
-                            P::F64 => regs[0] = body.new_reg::<Reg>(RegClass::F64),
+                            P::I1 | P::I8 | P::U8 => regs[0] = ir.new_reg::<Reg>(RegClass::GP8),
+                            P::I16 | P::U16 => regs[0] = ir.new_reg::<Reg>(RegClass::GP16),
+                            P::I32 | P::U32 => regs[0] = ir.new_reg::<Reg>(RegClass::GP32),
+                            P::I64 | P::U64 | P::Ptr => regs[0] = ir.new_reg::<Reg>(RegClass::GP64),
+                            P::F32 => regs[0] = ir.new_reg::<Reg>(RegClass::F32),
+                            P::F64 => regs[0] = ir.new_reg::<Reg>(RegClass::F64),
                             P::I128 | P::U128 => todo!(),
                         };
                         Ok(())
@@ -134,9 +138,8 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
             }
         }
 
-        let mut ir = IrModify::new(body);
         let args = ir.get_block_args(BlockId::ENTRY);
-        abi.implement_params(args, &mut ir, env, self.mc, self.x86, types, &regs);
+        abi.implement_params(args, &mut ir, env, self.mc, self.x86, types, &regs, state);
         let mut ctx = IselCtx::new(
             main_module,
             env,
@@ -147,7 +150,6 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
             target,
             state,
             &block_graph,
-            &stack_slots,
         );
 
         ir::rewrite::rewrite_in_place(
@@ -564,13 +566,14 @@ ir::visitor! {
         branch(ctx, ir, types, env, dialects, block, r, b1, b1_args, b2, b2_args, |b| x86.jne(b), |b| x86.je(b))
     };
     (%r = cf.Ret value) => {
-        ctx.abi.implement_return(value, ir, env, mc, x86, types, &ctx.regs, r);
+        ctx.abi.implement_return(value, ir, env, mc, x86, types, &ctx.regs, r, ctx.state);
+    };
+    (%r = mc.StackValue _ (#slot)) => {
+        let out = ctx.regs.get_one(r);
+        x86.lea_rm64(out, MCRegOffset(StackSlot::new(slot as u32).into(), 0), NOREG, 1)
     };
     (%r = mem.Decl (type ty)) => {
-        let offset = ctx.stack_slots[&r];
-        let out = ctx.regs.get_one(r);
-        let offset = i32::try_from(offset).expect("TODO: large stack offsets");
-        x86.lea_rm64(out, MCReg::from_phys(Reg::rbp), (-offset) as u32, NOREG, 1)
+        unreachable!() as ()
     };
     (%r = mem.Store dst (%load = mem.Load src))
         if ctx.single_use(load) && can_fold_memory_op(ir, env, load, (block, r)) =>
@@ -599,16 +602,16 @@ ir::visitor! {
                 });
                 match primitive {
                     Primitive::I1 | Primitive::I8 | Primitive::U8 => {
-                        ir.add_before(env, r, x86.mov_rm8(regs[0], a.base, a.offset(), a.index, a.scale()));
+                        ir.add_before(env, r, x86.mov_rm8(regs[0], MCRegOffset(a.base, a.offset), a.index, a.scale()));
                     }
                     Primitive::I16 | Primitive::U16 => {
-                        ir.add_before(env, r, x86.mov_rm16(regs[0], a.base, a.offset(), a.index, a.scale()));
+                        ir.add_before(env, r, x86.mov_rm16(regs[0], MCRegOffset(a.base, a.offset), a.index, a.scale()));
                     }
                     Primitive::I32 | Primitive::U32 => {
-                        ir.add_before(env, r, x86.mov_rm32(regs[0], a.base, a.offset(), a.index, a.scale()));
+                        ir.add_before(env, r, x86.mov_rm32(regs[0], MCRegOffset(a.base, a.offset), a.index, a.scale()));
                     }
                     Primitive::I64 | Primitive::U64 | Primitive::Ptr => {
-                        ir.add_before(env, r, x86.mov_rm64(regs[0], a.base, a.offset(), a.index, a.scale()));
+                        ir.add_before(env, r, x86.mov_rm64(regs[0], MCRegOffset(a.base, a.offset), a.index, a.scale()));
                     }
                     Primitive::F32 | Primitive::F64 => todo!("load floats"),
                     Primitive::I128 | Primitive::U128 => todo!("load 128-bit integers"),
@@ -632,16 +635,16 @@ ir::visitor! {
                 });
                 match primitive {
                         Primitive::I1 | Primitive::I8 | Primitive::U8 => {
-                            ir.add_before(env, r, x86.mov_mr8(a.base, a.offset(), a.index, a.scale(), regs[0]));
+                            ir.add_before(env, r, x86.mov_mr8(MCRegOffset(a.base, a.offset), a.index, a.scale(), regs[0]));
                         }
                         Primitive::I16 | Primitive::U16 => {
-                            ir.add_before(env, r, x86.mov_mr16(a.base, a.offset(), a.index, a.scale(), regs[0]));
+                            ir.add_before(env, r, x86.mov_mr16(MCRegOffset(a.base, a.offset), a.index, a.scale(), regs[0]));
                         }
                         Primitive::I32 | Primitive::U32 => {
-                            ir.add_before(env, r, x86.mov_mr32(a.base, a.offset(), a.index, a.scale(), regs[0]));
+                            ir.add_before(env, r, x86.mov_mr32(MCRegOffset(a.base, a.offset), a.index, a.scale(), regs[0]));
                         }
                         Primitive::I64 | Primitive::U64 | Primitive::Ptr => {
-                            ir.add_before(env, r, x86.mov_mr64(a.base, a.offset(), a.index, a.scale(), regs[0]));
+                            ir.add_before(env, r, x86.mov_mr64(MCRegOffset(a.base, a.offset), a.index, a.scale(), regs[0]));
                         }
                         Primitive::F32 | Primitive::F64 => todo!("store floats"),
                         Primitive::I128 | Primitive::U128 => todo!("store 128-bit integers"),
@@ -714,7 +717,7 @@ ir::visitor! {
     };
     (%r = mem.CallPtr .. ptr) => {
         let ptr = ctx.regs.get_one(ptr);
-        ctx.abi.implement_call(r, ir, env, mc, x86, types, &ctx.regs, true);
+        ctx.abi.implement_call(r, ir, env, mc, x86, types, &ctx.regs, true, ctx.state);
         x86.call_r64(ptr)
     };
     (%r = tuple.MemberValue tuple (#element)) => {
@@ -727,7 +730,7 @@ ir::visitor! {
     };
     (%r = _) => {
         if inst.module() == ctx.main_module {
-            ctx.abi.implement_call(r, ir, env, mc, x86, types, &ctx.regs, false);
+            ctx.abi.implement_call(r, ir, env, mc, x86, types, &ctx.regs, false, ctx.state);
             let function_id = ir::FunctionId {
                 module: inst.module(),
                 function: inst.function(),
@@ -790,11 +793,6 @@ struct AddrMode {
     scale: AddrScale,
 }
 impl AddrMode {
-    /// helper for getting the offset as u32 for instruction writing
-    pub fn offset(&self) -> u32 {
-        self.offset as u32
-    }
-
     pub const fn trivial(base: MCReg) -> Self {
         Self {
             base,
@@ -823,8 +821,19 @@ impl AddrMode {
     ) -> Self {
         // TODO: check range from usage site to addr and see if there
         // are any interfering ops (only allow same block, no stores/calls in between)
-        let InstructionSelector { mem, arith, .. } = *dialects;
+        let InstructionSelector { mem, arith, mc, .. } = *dialects;
         let inst = ir.get_inst(addr_ref);
+        if let Some(inst) = inst.as_module(mc)
+            && inst.op() == Mc::StackValue
+        {
+            let (_ptr, slot): (MCReg, u32) = ir.typed_args(&inst);
+            return Self {
+                base: StackSlot::new(slot).into(),
+                offset: 0,
+                index: NOREG,
+                scale: AddrScale::One,
+            };
+        }
         if let Some(inst) = inst.as_module(mem) {
             match inst.op() {
                 Mem::Offset => {
@@ -882,17 +891,6 @@ impl AddrMode {
                         };
                     }
                 }
-                Mem::Decl => {
-                    let offset = ctx.stack_slots[&addr_ref];
-                    if let Ok(offset) = i32::try_from(offset) {
-                        return Self {
-                            base: MCReg::from_phys(Reg::rbp),
-                            offset: -offset,
-                            index: NOREG,
-                            scale: AddrScale::One,
-                        };
-                    }
-                }
                 // Mem::FunctionPtr => {}
                 _ => {}
             }
@@ -909,7 +907,7 @@ impl AddrMode {
         dialects: &InstructionSelector,
         ptr: Ref,
     ) -> (MCReg, i32) {
-        let InstructionSelector { mem, arith, .. } = *dialects;
+        let InstructionSelector { mem, arith, mc, .. } = *dialects;
         let inst = ir.get_inst(ptr);
         let handle_inner = |ctx: &IselCtx<X86>, ir, ptr: Ref, offset: i32| {
             let (inner_ptr, inner_offset) =
@@ -919,7 +917,12 @@ impl AddrMode {
             };
             (inner_ptr, offset)
         };
-        if let Some(inst) = inst.as_module(mem) {
+        if let Some(inst) = inst.as_module(mc)
+            && inst.op() == Mc::StackValue
+        {
+            let (_addr, slot): (MCReg, u32) = ir.typed_args(&inst);
+            return (StackSlot::new(slot).into(), 0);
+        } else if let Some(inst) = inst.as_module(mem) {
             match inst.op() {
                 Mem::Offset => {
                     let (ptr, offset): (Ref, u64) = ir.typed_args(&inst);
@@ -950,12 +953,6 @@ impl AddrMode {
                         {
                             return handle_inner(ctx, ir, ptr, offset);
                         }
-                    }
-                }
-                Mem::Decl => {
-                    let offset = ctx.stack_slots[&ptr];
-                    if let Ok(offset) = i32::try_from(offset) {
-                        return (MCReg::from_phys(Reg::rbp), -offset);
                     }
                 }
                 _ => {}
@@ -1225,7 +1222,7 @@ fn ptr_offset(
         ir.replace(
             env,
             r,
-            x86.lea_rm64(dst, a.base, a.offset(), a.index, a.scale()),
+            x86.lea_rm64(dst, MCRegOffset(a.base, a.offset), a.index, a.scale()),
         );
         return;
     }
@@ -1251,29 +1248,53 @@ fn implement_memcpy(
 ) {
     let InstructionSelector { x86, .. } = *dialects;
     // TODO: this should just call memcpy beyond a certain size
-    let mut offset = 0;
+    let mut offset: i32 = 0;
     ctx.add_use(src);
     ctx.add_use(dst);
     let src = ctx.regs.get_one(src);
     let dst = ctx.regs.get_one(dst);
     let mut tmp = None;
-    let size: u32 = layout.size.try_into().expect("TODO: large memcpy");
+    let size: i32 = layout.size.try_into().expect("TODO: large memcpy");
     while size - offset >= 8 {
         let tmp = *tmp.get_or_insert_with(|| ir.new_reg::<Reg>(RegClass::GP64));
-        ir.add_before(env, before, x86.mov_rm64(tmp, src, offset, NOREG, 1));
-        ir.add_before(env, before, x86.mov_mr64(dst, offset, NOREG, 1, tmp));
+        ir.add_before(
+            env,
+            before,
+            x86.mov_rm64(tmp, MCRegOffset(src, offset), NOREG, 1),
+        );
+        ir.add_before(
+            env,
+            before,
+            x86.mov_mr64(MCRegOffset(dst, offset), NOREG, 1, tmp),
+        );
         offset += 8;
     }
     if size - offset >= 4 {
         let tmp = *tmp.get_or_insert_with(|| ir.new_reg::<Reg>(RegClass::GP32));
-        ir.add_before(env, before, x86.mov_rm32(tmp, src, offset, NOREG, 1));
-        ir.add_before(env, before, x86.mov_mr32(dst, offset, NOREG, 1, tmp));
+        ir.add_before(
+            env,
+            before,
+            x86.mov_rm32(tmp, MCRegOffset(src, offset), NOREG, 1),
+        );
+        ir.add_before(
+            env,
+            before,
+            x86.mov_mr32(MCRegOffset(dst, offset), NOREG, 1, tmp),
+        );
         offset += 4;
     }
     if size - offset >= 2 {
         let tmp = *tmp.get_or_insert_with(|| ir.new_reg::<Reg>(RegClass::GP16));
-        ir.add_before(env, before, x86.mov_rm16(tmp, src, offset, NOREG, 1));
-        ir.add_before(env, before, x86.mov_mr16(dst, offset, NOREG, 1, tmp));
+        ir.add_before(
+            env,
+            before,
+            x86.mov_rm16(tmp, MCRegOffset(src, offset), NOREG, 1),
+        );
+        ir.add_before(
+            env,
+            before,
+            x86.mov_mr16(MCRegOffset(dst, offset), NOREG, 1, tmp),
+        );
         offset += 2;
     }
     if size - offset >= 1 {
@@ -1281,9 +1302,18 @@ fn implement_memcpy(
         ir.add_before(
             env,
             before,
-            x86.mov_rm8(tmp, src, offset, MCReg::from_phys(Reg::none), 0),
+            x86.mov_rm8(
+                tmp,
+                MCRegOffset(src, offset),
+                MCReg::from_phys(Reg::none),
+                0,
+            ),
         );
-        ir.add_before(env, before, x86.mov_mr8(dst, offset, NOREG, 1, tmp));
+        ir.add_before(
+            env,
+            before,
+            x86.mov_mr8(MCRegOffset(dst, offset), NOREG, 1, tmp),
+        );
     }
 }
 
