@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use ir::{
     Argument, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, PrimitiveInfo, Ref,
-    Type, Types,
+    StackSlot, Type, Types,
     mc::{BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     slots::Slots,
@@ -128,13 +128,113 @@ impl Abi<X86> for SystemV {
     ) {
         let before = Ref::index(ir.get_block(BlockId::ENTRY).body_idx);
         let mut integer_regs = ABI_PARAM_REGISTERS_INTEGER.into_iter();
+        let mut stack_offset = 0;
         for arg in args.iter() {
-            let [a, b] = classify(types, types[ir.get_ref_ty(arg)], env.primitives());
+            let arg_ty = types[ir.get_ref_ty(arg)];
+            let arg_layout = ir::type_layout(arg_ty, types, env.primitives());
+            let [a, b] = classify(types, arg_ty, env.primitives());
             let a_reg = match a {
                 AbiClass::None => None,
-                AbiClass::Integer => integer_regs.next().map(|r| r[0]),
+                AbiClass::Integer if let Some(r) = integer_regs.next() => Some(r[0]),
                 AbiClass::Sse => todo!("float params"),
-                AbiClass::Memory => todo!("handle memory params"),
+                AbiClass::Integer | AbiClass::Memory => {
+                    regs.visit_primitive_slots::<!, _>(
+                        arg,
+                        arg_ty,
+                        types,
+                        env.primitives(),
+                        |regs, primitive, offset| {
+                            match primitive {
+                                Primitive::I1 | Primitive::I8 | Primitive::U8 => {
+                                    ir.add_before(
+                                        env,
+                                        before,
+                                        x86.mov_rm8(
+                                            regs[0],
+                                            MCRegOffset(
+                                                StackSlot::STACK_ARGS_OFFSET.into(),
+                                                i32::try_from(stack_offset + offset).unwrap(),
+                                            ),
+                                            MCReg::from_phys(Reg::none),
+                                            1,
+                                        ),
+                                    );
+                                }
+                                Primitive::I16 | Primitive::U16 => {
+                                    ir.add_before(
+                                        env,
+                                        before,
+                                        x86.mov_rm16(
+                                            regs[0],
+                                            MCRegOffset(
+                                                StackSlot::STACK_ARGS_OFFSET.into(),
+                                                i32::try_from(stack_offset + offset).unwrap(),
+                                            ),
+                                            MCReg::from_phys(Reg::none),
+                                            1,
+                                        ),
+                                    );
+                                }
+                                Primitive::I32 | Primitive::U32 | Primitive::F32 => {
+                                    ir.add_before(
+                                        env,
+                                        before,
+                                        x86.mov_rm32(
+                                            regs[0],
+                                            MCRegOffset(
+                                                StackSlot::STACK_ARGS_OFFSET.into(),
+                                                i32::try_from(stack_offset + offset).unwrap(),
+                                            ),
+                                            MCReg::from_phys(Reg::none),
+                                            1,
+                                        ),
+                                    );
+                                }
+                                Primitive::I64
+                                | Primitive::U64
+                                | Primitive::F64
+                                | Primitive::Ptr => {
+                                    ir.add_before(
+                                        env,
+                                        before,
+                                        x86.mov_rm64(
+                                            regs[0],
+                                            MCRegOffset(
+                                                StackSlot::STACK_ARGS_OFFSET.into(),
+                                                i32::try_from(stack_offset + offset).unwrap(),
+                                            ),
+                                            MCReg::from_phys(Reg::none),
+                                            1,
+                                        ),
+                                    );
+                                }
+                                Primitive::I128 | Primitive::U128 => {
+                                    for (r, reg_offset) in [(regs[0], 0), (regs[1], 8)] {
+                                        ir.add_before(
+                                            env,
+                                            before,
+                                            x86.mov_rm64(
+                                                r,
+                                                MCRegOffset(
+                                                    StackSlot::STACK_ARGS_OFFSET.into(),
+                                                    i32::try_from(
+                                                        stack_offset + offset + reg_offset,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                MCReg::from_phys(Reg::none),
+                                                1,
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    );
+                    stack_offset += arg_layout.size.next_multiple_of(8);
+                    continue;
+                }
             };
             let b_reg = match b {
                 AbiClass::None => None,

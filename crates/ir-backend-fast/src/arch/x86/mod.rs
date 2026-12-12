@@ -2,11 +2,11 @@ mod abi;
 mod emit;
 mod isa;
 mod isel;
-mod prologue_epilogue;
+mod stack;
 
 use abi::get_target_abi;
 use isa::{PREOCCUPIED_REGISTERS, Reg, TMP_REGISTER, X86};
-use prologue_epilogue::PrologueEpilogueInsertion;
+use stack::StackFrameHandling;
 
 use crate::CodegenFn;
 
@@ -33,7 +33,7 @@ pub fn init_codegen(
         isa: x86,
         abi,
     }));
-    pipeline.add_function_pass(Box::new(PrologueEpilogueInsertion { x86, abi }));
+    pipeline.add_function_pass(Box::new(StackFrameHandling { x86, abi }));
 
     Box::new(move |env, ir, mut types, name, text, relocations| {
         let mir = pipeline.process_function_with_regs::<Reg>(env, ir, &mut types, name);

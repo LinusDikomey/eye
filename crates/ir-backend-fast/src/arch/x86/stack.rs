@@ -1,7 +1,7 @@
 use std::fmt;
 
 use ir::{
-    ArgumentMut, BlockId, MCReg, ModuleOf,
+    ArgumentMut, BlockId, MCReg, ModuleOf, StackSlot,
     mc::{Abi, BackendState},
     modify::IrModify,
     pipeline::FunctionPass,
@@ -9,16 +9,16 @@ use ir::{
 
 use crate::arch::x86::{Reg, X86};
 
-pub struct PrologueEpilogueInsertion {
+pub struct StackFrameHandling {
     pub x86: ModuleOf<X86>,
     pub abi: &'static dyn Abi<X86>,
 }
-impl fmt::Debug for PrologueEpilogueInsertion {
+impl fmt::Debug for StackFrameHandling {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "x86::PrologueEpilogueInsertion")
     }
 }
-impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
+impl FunctionPass<BackendState> for StackFrameHandling {
     fn run(
         &self,
         env: &ir::Environment,
@@ -51,6 +51,17 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
 
         let mut leaf = true;
 
+        let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
+        let to_save = used_regs & self.abi.callee_saved() & !(Reg::rsp.bit() | Reg::rbp.bit());
+        let callee_saved_size = Reg::UNIQUE_BITS
+            .iter()
+            .filter(|reg| to_save & reg.bit() != super::isa::RegBits::default())
+            .count() as u32
+            * 8;
+        let final_stack_size = (stack_size + u64::from(callee_saved_size)).next_multiple_of(16);
+
+        let stack_args_offset = final_stack_size + 16; // stack storage + rbp + return addr
+
         for r in ir.refs() {
             if let Some(inst) = ir.get_inst(r).as_module(self.x86)
                 && inst.op().is_call()
@@ -64,7 +75,11 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
                 let Some(slot) = reg.stack_slot() else {
                     continue;
                 };
-                let slot_offset = stack_offsets[slot.idx()];
+                let slot_offset = if slot == StackSlot::STACK_ARGS_OFFSET {
+                    stack_args_offset
+                } else {
+                    stack_offsets[slot.idx()]
+                };
 
                 let new_offset = i64::from(*offset).saturating_add(slot_offset as i64);
                 let Some(new_fitting) = i32::try_from(new_offset)
@@ -82,26 +97,16 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
         // prologue/epilogue setup
         _ = leaf;
 
-        let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
-        let to_save = used_regs & self.abi.callee_saved() & !(Reg::rsp.bit() | Reg::rbp.bit());
-
         let start = ir.get_original_block_start(BlockId::ENTRY);
         let x86 = self.x86;
 
-        let callee_saved_size = Reg::UNIQUE_BITS
-            .iter()
-            .filter(|reg| to_save & reg.bit() != super::isa::RegBits::default())
-            .count() as u32
-            * 8;
-
+        ir.add_before(env, start, x86.push_r64(MCReg::from_phys(Reg::rbp)));
+        ir.add_before(
+            env,
+            start,
+            x86.mov_rr64(MCReg::from_phys(Reg::rbp), MCReg::from_phys(Reg::rsp)),
+        );
         if stack_size > 0 {
-            ir.add_before(env, start, x86.push_r64(MCReg::from_phys(Reg::rbp)));
-            ir.add_before(
-                env,
-                start,
-                x86.mov_rr64(MCReg::from_phys(Reg::rbp), MCReg::from_phys(Reg::rsp)),
-            );
-            let final_stack_size = (stack_size + u64::from(callee_saved_size)).next_multiple_of(16);
             stack_size = final_stack_size - u64::from(callee_saved_size);
             ir.add_before(
                 env,
@@ -140,8 +145,8 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
                             stack_size.try_into().expect("todo: large stack sizes"),
                         ),
                     );
-                    ir.add_before(env, r, x86.pop_r64(MCReg::from_phys(Reg::rbp)));
                 }
+                ir.add_before(env, r, x86.pop_r64(MCReg::from_phys(Reg::rbp)));
             }
         }
 

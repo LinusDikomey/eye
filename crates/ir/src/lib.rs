@@ -325,10 +325,18 @@ impl MCReg {
     }
 
     pub fn is_virt(self) -> bool {
+        debug_assert!(
+            !self.is_stack_slot(),
+            "Checked a stack slot register for virt/phys"
+        );
         self.0 & Self::VIRT_BIT != 0
     }
 
     pub fn is_phys(self) -> bool {
+        debug_assert!(
+            !self.is_stack_slot(),
+            "Checked a stack slot register for virt/phys"
+        );
         !self.is_virt()
     }
 
@@ -367,10 +375,12 @@ impl MCReg {
 pub struct MCRegOffset(pub MCReg, pub i32);
 impl MCRegOffset {}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct StackSlot(u32);
 impl StackSlot {
+    pub const STACK_ARGS_OFFSET: Self = Self((1 << 31) - 1);
     pub fn new(value: u32) -> Self {
-        debug_assert!(value < (1 << 31));
+        debug_assert!(value < (1 << 31) - 1);
         Self(value)
     }
 

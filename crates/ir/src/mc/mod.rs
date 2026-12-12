@@ -141,6 +141,9 @@ pub fn used_physical_registers<R: Register>(ir: &IrModify, env: &Environment) ->
             let (Argument::MCReg(r) | Argument::MCRegOffset(MCRegOffset(r, _))) = arg else {
                 continue;
             };
+            if r.is_stack_slot() {
+                continue;
+            }
             let Some(phys) = r.phys::<R>() else {
                 continue;
             };

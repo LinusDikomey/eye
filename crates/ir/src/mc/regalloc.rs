@@ -351,6 +351,9 @@ fn perform_regalloc<R: Register>(
                     ArgumentMut::MCReg(Usage::Def, _)
                     | ArgumentMut::MCRegOffset(Usage::Def, _, _, _) => {}
                     ArgumentMut::MCReg(_, reg) | ArgumentMut::MCRegOffset(_, _, reg, _) => {
+                        if reg.is_stack_slot() {
+                            continue;
+                        }
                         if let Some(r) = reg.virt() {
                             // Update Def/DefUse with the chosen register and set the free bit if it's dead.
                             let dead = reg.is_dead();
