@@ -31,7 +31,7 @@ impl FunctionPass<BackendState> for PrologueEpilogueInsertion {
         // supposed to be a naked function
         if name == "_start" {
             return (ir, None);
-        }
+        };
         let mut ir = IrModify::new(ir);
 
         // TODO(cleanup): a bunch of code duplication with arm::stack

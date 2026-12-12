@@ -172,6 +172,10 @@ impl ModulePass for Inline {
         let mut sccs = Sccs::new(&env[module], module);
         sccs.compute(|scc| {
             for &id in scc {
+                // HACK: don't process _start, it's only emitted on linux and shouldn't be touched
+                if &*env[module][id].name == "_start" {
+                    continue;
+                }
                 self.inline_function_calls(env, module, id, scc);
             }
         });

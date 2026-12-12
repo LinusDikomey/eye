@@ -28,6 +28,12 @@ pub fn call_intrinsic(
             ctx.builder
                 .append(arith.Ror(args[0], args[1], ctx.builder.get_ref_ty(args[0])))
         }
+        "shl" => ctx
+            .builder
+            .append(arith.Shl(args[0], args[1], ctx.builder.get_ref_ty(args[0]))),
+        "shr" => ctx
+            .builder
+            .append(arith.Shr(args[0], args[1], ctx.builder.get_ref_ty(args[0]))),
         "os" => {
             let os_ordinal = match ctx.compiler.target.os {
                 Os::Unknown => 0,

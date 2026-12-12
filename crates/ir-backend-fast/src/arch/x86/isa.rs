@@ -316,10 +316,22 @@ ir::instructions! {
     idiv_r32 reg: MCReg(Usage::Use);
     idiv_r64 reg: MCReg(Usage::Use);
 
+    // shift by cl
+    shl_r8  reg: MCReg(Usage::DefUse);
+    shl_r16 reg: MCReg(Usage::DefUse);
+    shl_r32 reg: MCReg(Usage::DefUse);
+    shl_r64 reg: MCReg(Usage::DefUse);
+
     shl_ri8  reg: MCReg(Usage::DefUse) imm: Int32;
     shl_ri16 reg: MCReg(Usage::DefUse) imm: Int32;
     shl_ri32 reg: MCReg(Usage::DefUse) imm: Int32;
     shl_ri64 reg: MCReg(Usage::DefUse) imm: Int32;
+
+    // shift by cl
+    shr_r8  reg: MCReg(Usage::DefUse);
+    shr_r16 reg: MCReg(Usage::DefUse);
+    shr_r32 reg: MCReg(Usage::DefUse);
+    shr_r64 reg: MCReg(Usage::DefUse);
 
     shr_ri8  reg: MCReg(Usage::DefUse) imm: Int32;
     shr_ri16 reg: MCReg(Usage::DefUse) imm: Int32;
@@ -391,7 +403,9 @@ impl X86 {
             | Self::movzx32_rr8
             | Self::cbw
             | Self::div_r8
-            | Self::idiv_r8 => Size::S8,
+            | Self::idiv_r8
+            | Self::shl_r8
+            | Self::shr_r8 => Size::S8,
 
             Self::or_rr16
             | Self::and_rr16
@@ -418,7 +432,9 @@ impl X86 {
             | Self::movzx32_rr16
             | Self::cwd
             | Self::div_r16
-            | Self::idiv_r16 => Size::S16,
+            | Self::idiv_r16
+            | Self::shl_r16
+            | Self::shr_r16 => Size::S16,
 
             Self::or_rr32
             | Self::and_rr32
@@ -444,7 +460,9 @@ impl X86 {
             | Self::movsx64_rr32
             | Self::cdq
             | Self::div_r32
-            | Self::idiv_r32 => Size::S32,
+            | Self::idiv_r32
+            | Self::shl_r32
+            | Self::shr_r32 => Size::S32,
 
             Self::or_rr64
             | Self::and_rr64
@@ -474,7 +492,9 @@ impl X86 {
             | Self::call_r64
             | Self::cqo
             | Self::div_r64
-            | Self::idiv_r64 => Size::S64,
+            | Self::idiv_r64
+            | Self::shl_r64
+            | Self::shr_r64 => Size::S64,
 
             Self::ret0
             | Self::ret64
@@ -550,6 +570,14 @@ impl McInst for X86 {
             Self::cbw => Reg::al.bit(),
             Self::cwd => Reg::ax.bit(),
             Self::cdq | Self::cqo => Reg::rax.bit(),
+            Self::shl_r8
+            | Self::shl_r16
+            | Self::shl_r32
+            | Self::shl_r64
+            | Self::shr_r8
+            | Self::shr_r16
+            | Self::shr_r32
+            | Self::shr_r64 => Reg::cl.bit(),
             _ => Reg::NO_BITS,
         }
     }

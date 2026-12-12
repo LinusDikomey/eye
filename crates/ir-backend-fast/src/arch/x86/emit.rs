@@ -221,6 +221,27 @@ impl Emit for X86 {
                 e.ir.typed_args(&inst),
                 7,
             ),
+            I::shl_r8
+            | I::shl_r16
+            | I::shl_r32
+            | I::shl_r64
+            | I::shr_r8
+            | I::shr_r16
+            | I::shr_r32
+            | I::shr_r64 => {
+                let is_left = matches!(op, I::shl_r8 | I::shl_r16 | I::shl_r32 | I::shl_r64);
+                let size = op.size();
+                if size == Size::S16 {
+                    e.text.push(P16);
+                }
+                let r: Reg = e.ir.typed_args(&inst);
+                let modrm = encode_modrm_ri(r, size == Size::S64, if is_left { 4 } else { 5 });
+                if modrm.rex != 0 {
+                    e.text.push(modrm.rex);
+                }
+                e.text
+                    .extend([if size == Size::S8 { 0xD2 } else { 0xD3 }, modrm.modrm]);
+            }
             I::shl_ri8
             | I::shl_ri16
             | I::shl_ri32
