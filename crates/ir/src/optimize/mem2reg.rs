@@ -65,14 +65,13 @@ impl FunctionPass for Mem2Reg {
         // Also check for aliasing variables, mismatched type accessses and drop them from the
         // elligible variables
         for block in ir.block_ids() {
-            for (_, inst) in ir.get_block(block) {
-                if let Some(inst) = inst.as_module(mem)
-                    && inst.op() == Mem::Store
-                {
+            for (inst_ref, inst) in ir.get_block(block) {
+                if let Some(inst) = inst.as_module(mem) {
                     match inst.op() {
                         Mem::Decl => continue,
                         Mem::Load => {
                             let ptr: Ref = ir.typed_args(&inst);
+                            eprintln!("Adding used type at load {inst_ref}");
                             if let Entry::Occupied(mut var) = variables.entry(ptr)
                                 && !var.get_mut().add_used_type(types, inst.ty())
                             {
@@ -81,12 +80,10 @@ impl FunctionPass for Mem2Reg {
                             continue;
                         }
                         Mem::Store => {
-                            let [Argument::Ref(ptr), Argument::Ref(value)] = ir.args_n(&inst)
-                            else {
-                                unreachable!()
-                            };
+                            let (ptr, value): (Ref, Ref) = ir.typed_args(&inst);
                             if let Entry::Occupied(mut var) = variables.entry(ptr) {
-                                if !var.get_mut().add_used_type(types, inst.ty()) {
+                                eprintln!("Adding used type at store {inst_ref}");
+                                if !var.get_mut().add_used_type(types, ir.get_ref_ty(value)) {
                                     var.remove();
                                 } else {
                                     var.get_mut().blocks_containing_store.insert(block);
@@ -94,7 +91,9 @@ impl FunctionPass for Mem2Reg {
                             }
                             if value.is_ref() {
                                 // pointer can alias
-                                variables.remove(&value);
+                                if variables.remove(&value).is_some() {
+                                    tracing::debug!(target: "mem2reg", "Variable {value} aliasess at {inst_ref}");
+                                }
                             }
                             continue;
                         }
@@ -106,7 +105,9 @@ impl FunctionPass for Mem2Reg {
                         && r.is_ref()
                     {
                         // pointer can alias
-                        variables.remove(&r);
+                        if variables.remove(&r).is_some() {
+                            tracing::debug!(target: "mem2reg", "Variable {r} aliasess at {inst_ref}");
+                        }
                     }
                 }
             }
