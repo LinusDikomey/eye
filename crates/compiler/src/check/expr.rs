@@ -1105,8 +1105,13 @@ impl<'a, H: Hooks> Ctx<'a, H> {
         }
         match self.hir.types[left_ty] {
             TypeInfo::BaseTypeItem(base) => {
-                let generic_count = self.compiler.types.get_base(base).generic_count;
-                let generics = self.hir.types.add_multiple_unknown(generic_count.into());
+                let base_def = self.compiler.get_base_type_def(base);
+                let left_span = self.span(left);
+                let generics = base_def.generics.instantiate(
+                    &mut self.hir.types,
+                    &self.compiler.types,
+                    left_span,
+                );
                 let type_var = self.hir.types.add(TypeInfo::Instance(base, generics));
                 return self.check_type_item_member_access(
                     type_var,

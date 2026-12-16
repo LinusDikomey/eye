@@ -143,6 +143,7 @@ macro_rules! registers {
             }
         }
 
+        #[derive(Clone, Copy, Debug)]
         pub struct RegOffset(pub Reg, pub i32);
         impl ::core::convert::TryFrom<$crate::Argument<'_>> for RegOffset {
             type Error = $crate::ArgError;

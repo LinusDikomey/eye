@@ -459,12 +459,12 @@ fn inst_rm(
     size: Size,
     opcode_8: &[u8],
     opcode: &[u8],
-    (reg_val, RegOffset(reg_ptr, off), index_reg, scale): (Reg, RegOffset, Reg, Int32),
+    (reg_val, RegOffset(reg_ptr, offset), index_reg, scale): (Reg, RegOffset, Reg, Int32),
 ) {
     if size == Size::S16 {
         text.push(P16);
     }
-    let mut off = OffsetClass::from_imm(off);
+    let mut off = OffsetClass::from_imm(offset);
     let a = encode_reg(reg_val);
     let b = encode_reg(reg_ptr);
     let index = encode_reg(index_reg);

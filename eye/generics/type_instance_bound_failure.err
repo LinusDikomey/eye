@@ -1,0 +1,9 @@
+Compiling type_instance_bound_failure ...
+Finished with 1 error
+error: type mismatch
+at: eye/generics/type_instance_bound_failure.eye:11:20
+     | 
+  11 |   Map.new().insert(Foo())
+     |                    ^^^^^
+     |                    expected value of type _: Hash but found Foo
+
