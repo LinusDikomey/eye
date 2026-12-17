@@ -7,7 +7,7 @@ pub mod types;
 use std::borrow::Cow;
 use std::num::NonZero;
 
-use ir::{BUILTIN, BlockId, BlockTarget, Environment, Ref};
+use ir::{BUILTIN, BlockId, BlockTarget, Environment, Ref, TypeId};
 use parser::ast::{self, ModuleId};
 
 use crate::callconv::CallConv;
@@ -1017,7 +1017,21 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
                                 enforce this requirement right now"
                     );
                 };
-                let mut arg_refs = Vec::with_capacity((!skip_self) as usize + arg_types.len());
+                let return_ty = ctx.get_hir_type(return_ty)?;
+                let return_ty_id = ctx.builder.types.add(return_ty);
+                let sret = ir::abi::is_returned_via_sret(
+                    &ctx.compiler.target,
+                    &ctx.builder.types,
+                    ctx.builder.env.primitives(),
+                    return_ty,
+                )
+                .then(|| ctx.builder.append(mem.Decl(return_ty_id, TypeId::PTR)));
+                let mut arg_refs = Vec::with_capacity(
+                    sret.is_some() as usize + (!skip_self) as usize + arg_types.len(),
+                );
+                if let Some(sret) = sret {
+                    arg_refs.push(sret);
+                }
                 debug_assert_eq!(args.count, 2, "Fn trait call should have 2 arguments");
                 if !skip_self {
                     arg_refs.push(lower(ctx, args.nth(0).unwrap())?);
@@ -1029,13 +1043,26 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
                     let arg = ctx.builder.append(tuple.MemberValue(args_arg, i, ty));
                     arg_refs.push(arg);
                 }
-                let return_ty = ctx.get_hir_type(return_ty)?;
-                let return_ty = ctx.builder.types.add(return_ty);
-                let res = ctx.builder.append((func, arg_refs, return_ty));
+                let res = ctx.builder.append((
+                    func,
+                    arg_refs,
+                    if sret.is_some() {
+                        TypeId::PTR
+                    } else {
+                        return_ty_id
+                    },
+                ));
                 if noreturn {
                     ctx.terminate_noreturn()?;
                 }
-                Ok(ValueOrPlace::Value(res))
+                Ok(if let Some(sret) = sret {
+                    ValueOrPlace::Place {
+                        ptr: sret,
+                        value_ty: return_ty_id,
+                    }
+                } else {
+                    ValueOrPlace::Value(res)
+                })
             };
 
             if let TypeFull::FunctionItem { function, generics } =
@@ -1073,18 +1100,44 @@ fn lower_expr(ctx: &mut Ctx, node: NodeId) -> Result<ValueOrPlace> {
                     if trait_id == builtins::get_fn_trait(ctx.compiler) {
                         return fn_trait_call(false, ctx, func);
                     } else {
-                        let mut arg_refs = Vec::with_capacity(args.count as usize);
+                        let return_ty = ctx.get_hir_type(return_ty)?;
+                        let return_ty_id = ctx.builder.types.add(return_ty);
+                        let sret = ir::abi::is_returned_via_sret(
+                            &ctx.compiler.target,
+                            &ctx.builder.types,
+                            ctx.builder.env.primitives(),
+                            return_ty,
+                        )
+                        .then(|| ctx.builder.append(mem.Decl(return_ty_id, TypeId::PTR)));
+                        let mut arg_refs =
+                            Vec::with_capacity(sret.is_some() as usize + args.count as usize);
+                        if let Some(sret) = sret {
+                            arg_refs.push(sret);
+                        }
                         for arg in args.iter() {
                             let arg = lower(ctx, arg)?;
                             arg_refs.push(arg);
                         }
-                        let return_ty = ctx.get_hir_type(return_ty)?;
-                        let return_ty = ctx.builder.types.add(return_ty);
-                        let res = ctx.builder.append((func, arg_refs, return_ty));
+                        let res = ctx.builder.append((
+                            func,
+                            arg_refs,
+                            if sret.is_some() {
+                                TypeId::PTR
+                            } else {
+                                return_ty_id
+                            },
+                        ));
                         if noreturn {
                             ctx.terminate_noreturn()?;
                         }
-                        res
+                        return Ok(if let Some(sret) = sret {
+                            ValueOrPlace::Place {
+                                ptr: sret,
+                                value_ty: return_ty_id,
+                            }
+                        } else {
+                            ValueOrPlace::Value(res)
+                        });
                     }
                 }
                 candidates => {
