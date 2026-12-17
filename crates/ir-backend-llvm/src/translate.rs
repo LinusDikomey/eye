@@ -16,10 +16,10 @@ use llvm_sys::{
         LLVMBuildNeg, LLVMBuildNot, LLVMBuildOr, LLVMBuildPhi, LLVMBuildRet, LLVMBuildRetVoid,
         LLVMBuildSDiv, LLVMBuildSRem, LLVMBuildStore, LLVMBuildSub, LLVMBuildUDiv, LLVMBuildURem,
         LLVMConstInt, LLVMConstReal, LLVMFunctionType, LLVMGetEnumAttributeKindForName,
-        LLVMGetParam, LLVMGetReturnType, LLVMGetTypeKind, LLVMGetUndef, LLVMInt1TypeInContext,
-        LLVMInt8TypeInContext, LLVMInt32TypeInContext, LLVMPointerTypeInContext,
-        LLVMPositionBuilderAtEnd, LLVMPrintValueToString, LLVMSetInitializer,
-        LLVMVoidTypeInContext,
+        LLVMGetInsertBlock, LLVMGetParam, LLVMGetReturnType, LLVMGetTypeKind, LLVMGetUndef,
+        LLVMInt1TypeInContext, LLVMInt8TypeInContext, LLVMInt32TypeInContext, LLVMIsConstant,
+        LLVMPointerTypeInContext, LLVMPositionBuilderAtEnd, LLVMPositionBuilderBefore,
+        LLVMPrintValueToString, LLVMSetInitializer, LLVMVoidTypeInContext,
     },
     prelude::{LLVMBuilderRef, LLVMContextRef, LLVMModuleRef, LLVMTypeRef, LLVMValueRef},
 };
@@ -298,6 +298,8 @@ unsafe fn build_func(
     let mut queued_blocks = vec![false; ir.block_ids().len()];
     let mut block_queue = VecDeque::from([BlockId::ENTRY]);
     queued_blocks[BlockId::ENTRY.idx()] = true;
+
+    let mut alloca_insert_point = None;
 
     for block in block_graph.postorder().iter().copied().rev() {
         let llvm_block = blocks[block.idx()];
@@ -666,9 +668,18 @@ unsafe fn build_func(
                 use ir::dialect::Mem as I;
                 match inst.op() {
                     I::Decl => {
+                        let current_block = LLVMGetInsertBlock(builder);
                         let ty = ir.typed_args(&inst);
                         if let Some(ty) = table_ty(ty) {
-                            LLVMBuildAlloca(builder, ty, NONE)
+                            // always put the alloca into the entry block. Semantically, a
+                            // mem.Decl is just a stack variable, *not* a stack allocation like
+                            // llvm alloca which allocates new memory every time it is invoked.
+                            if let Some(alloca_insert_point) = alloca_insert_point {
+                                LLVMPositionBuilderBefore(builder, alloca_insert_point);
+                            }
+                            let ptr = LLVMBuildAlloca(builder, ty, NONE);
+                            LLVMPositionBuilderAtEnd(builder, current_block);
+                            ptr
                         } else {
                             // return a null pointer if a declaration has a zero-sized type
                             core::LLVMConstPointerNull(LLVMPointerTypeInContext(ctx, 0))
@@ -877,6 +888,9 @@ unsafe fn build_func(
             } else {
                 panic!("unknown module")
             };
+            if alloca_insert_point.is_none() && !val.is_null() && LLVMIsConstant(val) == FALSE {
+                alloca_insert_point = Some(val);
+            }
             if !val.is_null() {
                 tracing::debug!(target: "backend-gen", "  -> {:?}", val_str(val));
             }
