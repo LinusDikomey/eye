@@ -71,7 +71,6 @@ impl FunctionPass for Mem2Reg {
                         Mem::Decl => continue,
                         Mem::Load => {
                             let ptr: Ref = ir.typed_args(&inst);
-                            eprintln!("Adding used type at load {inst_ref}");
                             if let Entry::Occupied(mut var) = variables.entry(ptr)
                                 && !var.get_mut().add_used_type(types, inst.ty())
                             {
@@ -82,7 +81,6 @@ impl FunctionPass for Mem2Reg {
                         Mem::Store => {
                             let (ptr, value): (Ref, Ref) = ir.typed_args(&inst);
                             if let Entry::Occupied(mut var) = variables.entry(ptr) {
-                                eprintln!("Adding used type at store {inst_ref}");
                                 if !var.get_mut().add_used_type(types, ir.get_ref_ty(value)) {
                                     var.remove();
                                 } else {
@@ -299,7 +297,7 @@ impl Variable {
 
 #[cfg(test)]
 mod tests {
-    use crate::{BlockId, BlockTarget, Environment, Ref};
+    use crate::{BlockId, BlockTarget, Environment, Ref, pipeline::FunctionPass};
 
     fn assert_set_eq<T: PartialEq + std::fmt::Debug>(
         set: impl IntoIterator<Item = T>,
@@ -384,25 +382,24 @@ mod tests {
         assert_set_eq(graph.dominance_frontier(b4), &[]);
     }
 
-    // FIXME: this fails right now
-    // #[test]
-    // fn mem2reg_optimize() {
-    //     let mut env = crate::Environment::new(crate::Primitive::create_infos());
-    //     let (ir, types) = test_func(&mut env);
-    //     println!("Before:\n{}", ir.display(&env, &types),);
-    //     let (ir, None) = super::Mem2Reg::new(&mut env).run(&env, &types, ir, "test", &mut ())
-    //     else {
-    //         unreachable!()
-    //     };
-    //     println!("After:\n{}", ir.display(&env, &types),);
-    //     let mem = env.get_dialect_module::<crate::dialect::Mem>();
-    //     for block in ir.block_ids() {
-    //         for (_, inst) in ir.get_block(block) {
-    //             assert!(
-    //                 inst.as_module(mem).is_none(),
-    //                 "there should be no memory instructions left after mem2reg in this case"
-    //             );
-    //         }
-    //     }
-    // }
+    #[test]
+    fn mem2reg_optimize() {
+        let mut env = crate::Environment::new(crate::Primitive::create_infos());
+        let (ir, types) = test_func(&mut env);
+        println!("Before:\n{}", ir.display(&env, &types),);
+        let (ir, None) = super::Mem2Reg::new(&mut env).run(&env, &types, ir, "test", &mut ())
+        else {
+            unreachable!()
+        };
+        println!("After:\n{}", ir.display(&env, &types),);
+        let mem = env.get_dialect_module::<crate::dialect::Mem>();
+        for block in ir.block_ids() {
+            for (_, inst) in ir.get_block(block) {
+                assert!(
+                    inst.as_module(mem).is_none(),
+                    "there should be no memory instructions left after mem2reg in this case"
+                );
+            }
+        }
+    }
 }
