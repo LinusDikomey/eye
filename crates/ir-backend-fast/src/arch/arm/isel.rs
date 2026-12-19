@@ -2,8 +2,7 @@ use std::convert::Infallible;
 
 use ir::{
     BlockGraph, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, Ref, StackSlot,
-    TypeId, Types,
-    dialect::Mem,
+    Types,
     mc::{BackendState, Mc},
     modify::{Insert, IrModify},
     rewrite::{ReverseRewriteOrder, Rewrite},
@@ -12,7 +11,10 @@ use ir::{
 
 use crate::{
     IselCtx, Size,
-    arch::arm::isa::{Arm, Reg, RegClass},
+    arch::{
+        arm::isa::{Arm, Reg, RegClass},
+        prepare_isel,
+    },
     int_size_of_ref,
 };
 
@@ -31,42 +33,25 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
         let block_graph = BlockGraph::calculate(&body, env);
         let mut regs = Slots::with_default(&body, types, MCReg::from_virt(0));
         let mut ir = IrModify::new(body);
-        for r in ir.refs() {
-            if let Some(inst) = ir.get_inst(r).as_module(self.mem)
-                && inst.op() == Mem::Decl
-            {
-                // legacy stack slots still need to be allocated here
-                let decl_ty: TypeId = ir.typed_args(&inst);
-                let layout = ir::type_layout(types[decl_ty], types, env.primitives());
-
-                let slot = state.new_stack_slot(layout);
-                let reg = regs.get_one_mut(r);
-                *reg = ir.new_reg::<Reg>(RegClass::GP64);
-                ir.replace(
-                    env,
-                    r,
-                    self.mc.StackValue(*reg, slot.into_inner(), TypeId::PTR),
-                );
-                continue;
-            }
-            _ = regs.visit_primitive_slots_mut::<Infallible, _>(
-                r,
-                types[ir.get_ref_ty(r)],
-                types,
-                env.primitives(),
-                |regs, p, _offset| {
-                    use ir::Primitive as P;
-                    match p {
-                        P::I1 | P::I8 | P::U8 | P::I16 | P::U16 | P::I32 | P::U32 => {
-                            regs[0] = ir.new_reg::<Reg>(RegClass::GP32)
-                        }
-                        P::I64 | P::U64 | P::Ptr => regs[0] = ir.new_reg::<Reg>(RegClass::GP64),
-                        P::F32 | P::F64 | P::I128 | P::U128 => todo!(),
-                    }
-                    Ok(())
-                },
-            )
-        }
+        prepare_isel::<Reg>(
+            env,
+            &block_graph,
+            &mut regs,
+            &mut ir,
+            types,
+            state,
+            self.mem,
+            self.mc,
+            self.tuple,
+            |p| {
+                use ir::Primitive as P;
+                match p {
+                    P::I1 | P::I8 | P::U8 | P::I16 | P::U16 | P::I32 | P::U32 => RegClass::GP32,
+                    P::I64 | P::U64 | P::Ptr => RegClass::GP64,
+                    P::F32 | P::F64 | P::I128 | P::U128 => todo!(),
+                }
+            },
+        );
 
         let args = ir.get_block_args(BlockId::ENTRY);
         abi.implement_params(args, &mut ir, env, self.mc, self.arm, types, &regs, state);
@@ -160,6 +145,9 @@ ir::visitor! {
         Rewrite::Rename(Ref::UNIT)
 
     };
+    (%r = mem.Global (global id)) => arm.global_addr(ctx.regs.get_one(r), id);
+    (%r = tuple.MemberValue _ _) => Rewrite::Rename(Ref::UNIT);
+    (%r = tuple.InsertMember _ _ _) => Rewrite::Rename(Ref::UNIT);
     (%r = cf.Ret value) => {
         ctx.abi.implement_return(value, ir, env, mc, arm, types, &ctx.regs, r, ctx.state);
     };

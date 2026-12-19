@@ -63,9 +63,34 @@ impl RelocationType for RelocationTypeX86_64 {
     }
 }
 
+#[allow(unused)]
 #[repr(u8)]
+// source: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/EXTERNAL_HEADERS/mach-o/arm64/reloc.h#L26
 pub enum RelocationTypeArm64 {
-    Branch26 = 2,
+    /// for pointers
+    Unsigned,
+    /// must be followed by a UNSIGNED
+    Snbtractor,
+    /// a B/BL instruction with 26-bit displacement
+    Branch26,
+    /// pc-rel distance to page of target
+    Page21,
+    /// offset within page, scaled by r_length
+    Pageoff12,
+    /// pc-rel distance to page of GOT slot
+    GOTLoadPage21,
+    /// offset within page of GOT slot,
+    GOTLoadPageoff12,
+    ///  scaled by r_length
+
+    /// for pointers to GOT slots
+    PointerToGOT,
+    /// pc-rel distance to page of TLVP slot
+    TLVPLoadPage21,
+    /// offset within page of TLVP slot,
+    TLVPLoadPageoff12,
+    ///  scaled by r_length
+    Addend,
 }
 impl RelocationType for RelocationTypeArm64 {
     fn into_bits(self) -> u8 {

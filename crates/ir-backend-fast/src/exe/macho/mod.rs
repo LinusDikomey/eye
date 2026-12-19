@@ -75,17 +75,38 @@ pub fn emit(
         })
         .collect();
 
-    let global_symbols: Vec<_> = env[module_id]
+    // First copy all the globals into the const/data sections.
+    let global_offsets: Box<[_]> = env[module_id]
         .globals()
         .map(|global| {
-            let name = w.symtab.str(&global.name, true);
-            let (section, section_idx) = if global.readonly {
-                (&mut consts, const_section)
+            let section = if global.readonly {
+                &mut consts
             } else {
-                (&mut data, data_section)
+                &mut data
             };
             let offset = section.len() as u64;
             section.extend_from_slice(&global.value);
+            (global, offset)
+        })
+        .collect();
+
+    // Now the virtual addresses of each section can be computed. They are needed for the
+    // symbtab entries
+    let const_align = 0;
+    let const_virtaddr = (text.len() as u64).next_multiple_of(2u64.pow(const_align));
+    let data_align = 0;
+    let data_virtaddr =
+        (const_virtaddr + consts.len() as u64).next_multiple_of(2u64.pow(data_align));
+
+    let global_symbols: Vec<_> = global_offsets
+        .into_iter()
+        .map(|(global, offset_in_section)| {
+            let name = w.symtab.str(&global.name, true);
+            let (section_idx, virtaddr) = if global.readonly {
+                (const_section, const_virtaddr)
+            } else {
+                (data_section, data_virtaddr)
+            };
 
             w.symtab.sym(symtab::nlist_64 {
                 n_strx: name,
@@ -93,14 +114,14 @@ pub fn emit(
                 vis: symtab::SymbolVisibility::External,
                 n_sect: section_idx,
                 n_desc: 0,
-                n_value: offset,
+                n_value: virtaddr + offset_in_section,
             })
         })
         .collect();
 
-    let relocations = relocations
-        .iter()
-        .filter_map(|relocation| match *relocation {
+    let mut relocation_infos = Vec::new();
+    for relocation in relocations {
+        match relocation {
             Relocation::FunctionCall(id, offset) | Relocation::FunctionAddr(id, offset) => {
                 let (target_offset, symbol) = function_symbols[id.idx()];
                 match arch {
@@ -114,7 +135,6 @@ pub fn emit(
 
                             text[offset as usize..offset as usize + 4]
                                 .copy_from_slice(&target_offset.to_le_bytes());
-                            None
                         } else {
                             let ty = if matches!(relocation, Relocation::FunctionCall(_, _)) {
                                 relocation::RelocationTypeX86_64::Branch
@@ -122,14 +142,14 @@ pub fn emit(
                                 relocation::RelocationTypeX86_64::Signed
                             };
                             let offset = u32::try_from(offset).unwrap();
-                            Some(relocation::RelocationInfo::new(
+                            relocation_infos.push(relocation::RelocationInfo::new(
                                 offset,
                                 symbol,
                                 true,
                                 relocation::RelocationLength::L4,
                                 true,
                                 ty,
-                            ))
+                            ));
                         }
                     }
                     target::Arch::Aarch64 => {
@@ -143,8 +163,6 @@ pub fn emit(
                             let inst_bytes = &mut text[offset as usize..offset as usize + 4];
                             let inst = u32::from_le_bytes(inst_bytes.try_into().unwrap());
                             inst_bytes.copy_from_slice(&(inst | encoded_offset).to_le_bytes());
-
-                            None
                         } else {
                             let ty = if matches!(relocation, Relocation::FunctionCall(_, _)) {
                                 relocation::RelocationTypeArm64::Branch26
@@ -152,29 +170,54 @@ pub fn emit(
                                 todo!()
                             };
                             let offset = u32::try_from(offset).unwrap();
-                            Some(relocation::RelocationInfo::new(
+                            relocation_infos.push(relocation::RelocationInfo::new(
                                 offset,
                                 symbol,
                                 true,
                                 relocation::RelocationLength::L4,
                                 true,
                                 ty,
-                            ))
+                            ));
                         }
                     }
                     _ => todo!("unhandled arch for mach-o relocation"),
                 }
             }
-            Relocation::GlobalAddr(id, offset) => Some(relocation::RelocationInfo::new(
-                offset.try_into().unwrap(),
-                global_symbols[id as usize],
-                true,
-                relocation::RelocationLength::L4,
-                true,
-                relocation::RelocationTypeX86_64::Signed,
-            )),
-        })
-        .collect();
+            Relocation::GlobalAddr(id, offset) => match arch {
+                target::Arch::X86_64 => relocation_infos.push(relocation::RelocationInfo::new(
+                    offset.try_into().unwrap(),
+                    global_symbols[id as usize],
+                    true,
+                    relocation::RelocationLength::L4,
+                    true,
+                    relocation::RelocationTypeX86_64::Signed,
+                )),
+                target::Arch::Aarch64 => {
+                    // globals are referenced with two instructions on aarch64:
+                    // adrp, ldr, need to emit 2 corresponding relocations
+                    relocation_infos.extend([
+                        relocation::RelocationInfo::new(
+                            offset.try_into().unwrap(),
+                            global_symbols[id as usize],
+                            true,
+                            relocation::RelocationLength::L4,
+                            true,
+                            relocation::RelocationTypeArm64::GOTLoadPage21,
+                        ),
+                        relocation::RelocationInfo::new(
+                            (offset + 4).try_into().unwrap(),
+                            global_symbols[id as usize],
+                            false,
+                            relocation::RelocationLength::L4,
+                            true,
+                            relocation::RelocationTypeArm64::GOTLoadPageoff12,
+                        ),
+                    ]);
+                }
+                _ => todo!("unhandled arch for mach-o relocation"),
+            },
+        }
+    }
 
     w.load_command(LoadCommand {
         necessary_for_loading: false,
@@ -190,15 +233,15 @@ pub fn emit(
                     segment_name: Name::TEXT_SEGMENT,
                     section_name: Name::TEXT_SECTION,
                     section_addr: 0,
-                    alignment: 0,
+                    alignment: 2, // 2^2 = 4-byte alignment
                     flag: 0,
                     contents: text,
-                    relocations,
+                    relocations: relocation_infos,
                 },
                 SegmentSection64 {
                     segment_name: Name::TEXT_SEGMENT,
                     section_name: Name::CONST_SECTION,
-                    section_addr: 0,
+                    section_addr: const_virtaddr,
                     alignment: 0, // TODO: const alignment?
                     flag: 0,
                     contents: consts,
@@ -207,7 +250,7 @@ pub fn emit(
                 SegmentSection64 {
                     segment_name: Name::DATA_SEGMENT,
                     section_name: Name::DATA_SECTION,
-                    section_addr: 0,
+                    section_addr: data_virtaddr,
                     alignment: 0, // TODO: data alignment?
                     flag: 0,
                     contents: data,

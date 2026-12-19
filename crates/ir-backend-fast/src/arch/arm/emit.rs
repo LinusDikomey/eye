@@ -1,4 +1,4 @@
-use ir::{FunctionId, parameter_types::Int32};
+use ir::{FunctionId, GlobalId, parameter_types::Int32};
 
 use crate::arch::arm::isa::{Arm, Reg, RegClass, RegOffset};
 
@@ -110,6 +110,15 @@ impl crate::Emit for Arm {
                     e.text.len() as u64,
                 ));
                 0b100101 << 26
+            }
+
+            I::global_addr => {
+                let (dst, global): (Reg, GlobalId) = e.ir.typed_args(&inst);
+                let offset = e.text.len() as u64;
+                e.text.extend(adrp(dst, 0).to_le_bytes());
+                e.relocations
+                    .push(crate::Relocation::GlobalAddr(global.idx, offset));
+                load_store_unsigned_imm(true, Size::S8, 0, dst, dst)
             }
         };
         e.text.extend(op.to_le_bytes());
@@ -254,6 +263,16 @@ fn add_sub_imm(
         22 shift,
         21..10 imm12,
         9..5 rn.index(),
+        4..0 rd.index(),
+    }
+}
+
+fn adrp(rd: Reg, imm: u32) -> u32 {
+    encode! {
+        31 true,
+        30..29 imm & 0b11,
+        28..24 0b10000,
+        23..5 imm >> 2,
         4..0 rd.index(),
     }
 }

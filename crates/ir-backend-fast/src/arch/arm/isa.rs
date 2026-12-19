@@ -186,6 +186,9 @@ ir::instructions! {
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
+    // pseudoinstruction for loading a global address via (ldrp)+ldr
+    global_addr dst: MCReg(Usage::Def) global: GlobalId;
+
     bl_function function: FunctionId;
 }
 

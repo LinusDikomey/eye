@@ -3,18 +3,21 @@ use std::convert::Infallible;
 use ir::{
     BlockGraph, BlockId, Environment, FunctionId, FunctionIr, IntoArgs, Layout, MCReg, MCRegOffset,
     ModuleId, ModuleOf, Primitive, Ref, StackSlot, Type, TypeId, Types,
-    dialect::{Arith, Mem, Tuple},
+    dialect::{Arith, Mem},
     mc::{Abi, BackendState, Mc, McInst, parallel_copy},
     modify::IrModify,
     rewrite::{ReverseRewriteOrder, Rewrite},
-    slots::{self, Slots},
+    slots::Slots,
 };
 
 use crate::{
     ArithClass, IselCtx, Size,
-    arch::x86::{
-        Reg, X86,
-        isa::{RegBits, RegClass},
+    arch::{
+        prepare_isel,
+        x86::{
+            Reg, X86,
+            isa::{RegBits, RegClass},
+        },
     },
     arith_class, int_size_of_ref, primitive_of_ref,
 };
@@ -38,108 +41,29 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
         let block_graph = BlockGraph::calculate(&body, env);
         let mut regs = Slots::with_default(&body, types, MCReg::from_virt(0));
         let mut ir = IrModify::new(body);
-        for &block in block_graph.postorder().iter().rev() {
-            for r in ir
-                .get_block_args(block)
-                .iter()
-                .chain(ir.get_original_block_refs(block).iter())
-            {
-                // allocate stack for Decls
-                if let Some(inst) = ir.get_inst(r).as_module(self.mem)
-                    && inst.op() == Mem::Decl
-                {
-                    let decl_ty: TypeId = ir.typed_args(&inst);
-                    let layout = ir::type_layout(types[decl_ty], types, env.primitives());
-                    let slot = state.new_stack_slot(layout);
-                    let reg = regs.get_one_mut(r);
-                    *reg = ir.new_reg::<Reg>(RegClass::GP64);
-                    ir.replace(
-                        env,
-                        r,
-                        self.mc.StackValue(*reg, slot.into_inner(), TypeId::PTR),
-                    );
-                } else if let Some(inst) = ir.get_inst(r).as_module(self.tuple) {
-                    match inst.op() {
-                        Tuple::MemberValue => {
-                            let (tuple, i): (Ref, u32) = ir.typed_args(&inst);
-                            let tuple_ty = types[ir.get_ref_ty(tuple)];
-                            let Type::Tuple(elems) = tuple_ty else {
-                                unreachable!()
-                            };
-                            let mut tuple_slot_count = 0;
-                            let mut elem_slot_offset = 0;
-                            let mut elem_slot_count = 0;
-                            for (elem, elem_idx) in elems.iter().zip(0..) {
-                                let slot_count = slots::slot_count(types[elem], types);
-                                if elem_idx == i {
-                                    elem_slot_offset = tuple_slot_count;
-                                    elem_slot_count = slot_count;
-                                }
-                                tuple_slot_count += slot_count;
-                            }
-                            let src = regs.get_idx(tuple);
-                            let dst = regs.get_idx(r);
-                            regs.copy_value_range(
-                                src + elem_slot_offset..src + elem_slot_offset + elem_slot_count,
-                                dst,
-                            );
-                        }
-                        Tuple::InsertMember => {
-                            let (tuple, i, value): (Ref, u32, Ref) = ir.typed_args(&inst);
-                            let tuple_ty = types[ir.get_ref_ty(tuple)];
-                            let Type::Tuple(elems) = tuple_ty else {
-                                unreachable!()
-                            };
-                            let mut tuple_slot_count = 0;
-                            let mut elem_slot_offset = 0;
-                            let mut elem_slot_count = 0;
-                            for (elem, elem_idx) in elems.iter().zip(0..) {
-                                let slot_count = slots::slot_count(types[elem], types);
-                                if elem_idx == i {
-                                    elem_slot_offset = tuple_slot_count;
-                                    elem_slot_count = slot_count;
-                                }
-                                tuple_slot_count += slot_count;
-                            }
-                            let src = regs.get_idx(tuple);
-                            let value_src = regs.get_idx(value);
-                            let dst = regs.get_idx(r);
-                            regs.copy_value_range(src..src + elem_slot_offset, dst);
-                            regs.copy_value_range(
-                                value_src..value_src + elem_slot_count,
-                                dst + elem_slot_offset,
-                            );
-                            regs.copy_value_range(
-                                src + elem_slot_offset + elem_slot_count..src + tuple_slot_count,
-                                dst + elem_slot_offset + elem_slot_count,
-                            );
-                        }
-                    }
-                    // tuple instructions don't get their own registers as the correct ones where
-                    // passed through by copying above
-                    continue;
+        prepare_isel::<Reg>(
+            env,
+            &block_graph,
+            &mut regs,
+            &mut ir,
+            types,
+            state,
+            self.mem,
+            self.mc,
+            self.tuple,
+            |p| {
+                use ir::Primitive as P;
+                match p {
+                    P::I1 | P::I8 | P::U8 => RegClass::GP8,
+                    P::I16 | P::U16 => RegClass::GP16,
+                    P::I32 | P::U32 => RegClass::GP32,
+                    P::I64 | P::U64 | P::Ptr => RegClass::GP64,
+                    P::F32 => RegClass::F32,
+                    P::F64 => RegClass::F64,
+                    P::I128 | P::U128 => todo!(),
                 }
-                _ = regs.visit_primitive_slots_mut::<Infallible, _>(
-                    r,
-                    types[ir.get_ref_ty(r)],
-                    types,
-                    env.primitives(),
-                    |regs, p, _offset| {
-                        use Primitive as P;
-                        match p {
-                            P::I1 | P::I8 | P::U8 => regs[0] = ir.new_reg::<Reg>(RegClass::GP8),
-                            P::I16 | P::U16 => regs[0] = ir.new_reg::<Reg>(RegClass::GP16),
-                            P::I32 | P::U32 => regs[0] = ir.new_reg::<Reg>(RegClass::GP32),
-                            P::I64 | P::U64 | P::Ptr => regs[0] = ir.new_reg::<Reg>(RegClass::GP64),
-                            P::F32 => regs[0] = ir.new_reg::<Reg>(RegClass::F32),
-                            P::F64 => regs[0] = ir.new_reg::<Reg>(RegClass::F64),
-                            P::I128 | P::U128 => todo!(),
-                        };
-                        Ok(())
-                    },
-                );
-            }
-        }
+            },
+        );
 
         let args = ir.get_block_args(BlockId::ENTRY);
         abi.implement_params(args, &mut ir, env, self.mc, self.x86, types, &regs, state);
