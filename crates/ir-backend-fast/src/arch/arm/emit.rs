@@ -1,4 +1,4 @@
-use ir::{FunctionId, GlobalId, parameter_types::Int32};
+use ir::{BlockId, FunctionId, GlobalId, Imm, parameter_types::Int32};
 
 use crate::arch::arm::isa::{Arm, Reg, RegClass, RegOffset};
 
@@ -103,15 +103,49 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
+            I::subs_i32 | I::subs_i64 => add_sub_imm(
+                inst.op() == I::subs_i64,
+                true,
+                true,
+                false,
+                e.ir.typed_args(&inst),
+            ),
+            I::b | I::bcond => {
+                let (target, cond) = match inst.op() {
+                    I::b => (e.ir.typed_args(&inst), None),
+                    I::bcond => {
+                        let (target, cond): (BlockId, u32) = e.ir.typed_args(&inst);
+                        (target, Some(cond))
+                    }
+                    _ => unreachable!(),
+                };
+                let offset: u32 = e.text.len().try_into().unwrap();
+                let my_offset = e.offset_in_function();
+                if e.is_next(target) {
+                    return;
+                }
+                let offset = if let Some(known_target) = e.block_offset(target) {
+                    let offset = known_target.checked_signed_diff(my_offset).unwrap();
+                    assert!(offset < (1 << 26), "TODO: large offsets");
+                    offset
+                } else {
+                    e.missing_block_addrs.push((offset, target));
+                    0
+                };
+                if let Some(cond) = cond {
+                    branch_cond(offset, cond as u8)
+                } else {
+                    branch(false, offset)
+                }
+            }
             I::bl_function => {
                 let function: FunctionId = e.ir.typed_args(&inst);
                 e.relocations.push(crate::Relocation::FunctionCall(
                     function.function,
                     e.text.len() as u64,
                 ));
-                0b100101 << 26
+                branch(true, 0)
             }
-
             I::global_addr => {
                 let (dst, global): (Reg, GlobalId) = e.ir.typed_args(&inst);
                 let offset = e.text.len() as u64;
@@ -167,6 +201,25 @@ macro_rules! encode {
         compile_error!("invalid bitfield syntax")
     };
     ($($rest: tt)*) => { encode!(@parse 32 $($rest)*) };
+}
+
+fn branch(link: bool, offset: i32) -> u32 {
+    let offset26 = Imm::new(28, true, 4).encode(offset).unwrap();
+    encode! {
+        31 link,
+        30..26 0b00101,
+        25..0 offset26,
+    }
+}
+
+fn branch_cond(offset: i32, cond: u8) -> u32 {
+    let offset19 = Imm::new(21, true, 4).encode(offset).unwrap();
+    encode! {
+        31..24 0b01010100,
+        23..5 offset19,
+        4 false,
+        3..0 cond,
+    }
 }
 
 fn orr((rd, rn, rm): (Reg, Reg, Reg), sf: bool) -> u32 {

@@ -296,7 +296,6 @@ impl<'a, I: McInst> IselCtx<'a, I> {
         &mut self,
         env: &Environment,
         before: Ref,
-        mc: ModuleOf<Mc>,
         ir: &mut IrModify,
         types: &Types,
         target: BlockId,
@@ -339,7 +338,11 @@ impl<'a, I: McInst> IselCtx<'a, I> {
             })
             .collect();
         if !copyargs.is_empty() {
-            ir.add_before(env, before, parallel_copy_args(mc, &copyargs, TypeId::UNIT));
+            ir.add_before(
+                env,
+                before,
+                parallel_copy_args(self.mc, &copyargs, TypeId::UNIT),
+            );
         }
     }
 

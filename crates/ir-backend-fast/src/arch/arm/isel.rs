@@ -12,7 +12,7 @@ use ir::{
 use crate::{
     IselCtx, Size,
     arch::{
-        arm::isa::{Arm, Reg, RegClass},
+        arm::isa::{Arm, Cond, Reg, RegClass},
         prepare_isel,
     },
     int_size_of_ref,
@@ -148,6 +148,31 @@ ir::visitor! {
     (%r = mem.Global (global id)) => arm.global_addr(ctx.regs.get_one(r), id);
     (%r = tuple.MemberValue _ _) => Rewrite::Rename(Ref::UNIT);
     (%r = tuple.InsertMember _ _ _) => Rewrite::Rename(Ref::UNIT);
+    (%r = cf.Goto (@b b_args)) => {
+        let b_args = b_args.to_vec();
+        create_args_copy(ctx, env, r, arm, ir, types, b, &b_args);
+        arm.b(b)
+    };
+    (%r = cf.Branch cond (@b1 b1_args) (@b2 b2_args)) => {
+        if let Some(b) = cond.into_bool() {
+            let (target, args) = if b {
+                (b1, b1_args.to_vec())
+            } else {
+                (b2, b2_args.to_vec())
+            };
+            create_args_copy(ctx, env, r, arm, ir, types, target, &args);
+            arm.b(target)
+        } else {
+            let b1_args = b1_args.to_vec();
+            let b2_args = b2_args.to_vec();
+            let cond = ctx.regs.get_one(cond);
+            ir.add_before(env, r, arm.subs_i32(MCReg::from_phys(Reg::wzr), cond, 0));
+            create_args_copy(ctx, env, r, arm, ir, types, b1, &b1_args);
+            ir.add_before(env, r, arm.bcond(b2, Cond::NE as u32));
+            create_args_copy(ctx, env, r, arm, ir, types, b2, &b2_args);
+            arm.b(b1)
+        }
+    };
     (%r = cf.Ret value) => {
         ctx.abi.implement_return(value, ir, env, mc, arm, types, &ctx.regs, r, ctx.state);
     };
@@ -186,6 +211,21 @@ impl<'a> IselCtx<'a, Arm> {
         };
         load_store_reg(ir, env, types, position, load, &self.regs, arm, value, ptr);
     }
+}
+
+fn create_args_copy(
+    ctx: &mut IselCtx<Arm>,
+    env: &Environment,
+    before: Ref,
+    arm: ModuleOf<Arm>,
+    ir: &mut IrModify,
+    types: &Types,
+    target: BlockId,
+    args: &[Ref],
+) {
+    ctx.create_args_copy(env, before, ir, types, target, args, |ir, env, reg, b| {
+        ir.add_before(env, before, arm.movz32(reg, 0, b as u32));
+    });
 }
 
 pub fn load_store_reg(

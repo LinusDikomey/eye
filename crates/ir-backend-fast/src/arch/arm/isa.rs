@@ -186,10 +186,16 @@ ir::instructions! {
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
+    subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
+    subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
+
+    b block: BlockId;
+    bcond block: BlockId cond: Int32;
+    bl_function function: FunctionId;
+
+
     // pseudoinstruction for loading a global address via (ldrp)+ldr
     global_addr dst: MCReg(Usage::Def) global: GlobalId;
-
-    bl_function function: FunctionId;
 }
 
 impl McInst for Arm {
@@ -217,4 +223,24 @@ impl Arm {
     pub fn is_call(&self) -> bool {
         matches!(self, Self::bl_function)
     }
+}
+
+#[allow(unused)]
+pub enum Cond {
+    EQ,
+    NE,
+    CS,
+    CC,
+    MI,
+    PL,
+    VS,
+    VC,
+    HI,
+    LS,
+    GE,
+    LT,
+    GT,
+    LE,
+    AL,
+    NV,
 }

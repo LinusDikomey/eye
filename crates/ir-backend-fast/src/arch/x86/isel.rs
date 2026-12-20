@@ -168,30 +168,20 @@ fn branch<
     impl use<A1, F1, A2, F2> + IntoArgs<'static>,
     TypeId,
 ) {
-    let InstructionSelector { x86, mc, .. } = *dialects;
+    let InstructionSelector { x86, .. } = *dialects;
     let next_block = ctx.next_block(block);
     if next_block.is_some_and(|next| next == b1) {
         // if b1 is the next block, we want to invert the condition to only emit one jump
-        create_args_copy(
-            ctx,
-            env,
-            r,
-            dialects.mc,
-            dialects.x86,
-            ir,
-            types,
-            b2,
-            &b2_args.to_vec(),
-        );
+        create_args_copy(ctx, env, r, dialects.x86, ir, types, b2, &b2_args);
         ir.add_before(env, r, inverse_cond_jmp(b2));
-        create_args_copy(ctx, env, r, mc, x86, ir, types, b1, &b1_args.to_vec());
+        create_args_copy(ctx, env, r, x86, ir, types, b1, &b1_args);
         // the jmp is still emitted (to maintain correct successor info)
         // but will be remvoed during emit
         x86.jmp(b1)
     } else {
-        create_args_copy(ctx, env, r, mc, x86, ir, types, b1, &b1_args.to_vec());
+        create_args_copy(ctx, env, r, x86, ir, types, b1, &b1_args);
         ir.add_before(env, r, cond_jmp(b1));
-        create_args_copy(ctx, env, r, mc, x86, ir, types, b2, &b2_args.to_vec());
+        create_args_copy(ctx, env, r, x86, ir, types, b2, &b2_args);
         x86.jmp(b2)
     }
 }
@@ -200,25 +190,15 @@ fn create_args_copy(
     ctx: &mut IselCtx<X86>,
     env: &Environment,
     before: Ref,
-    mc: ModuleOf<Mc>,
     x86: ModuleOf<X86>,
     ir: &mut IrModify,
     types: &Types,
     target: BlockId,
     args: &[Ref],
 ) {
-    ctx.create_args_copy(
-        env,
-        before,
-        mc,
-        ir,
-        types,
-        target,
-        args,
-        |ir, env, reg, b| {
-            ir.add_before(env, before, x86.mov_ri8(reg, b as u32));
-        },
-    );
+    ctx.create_args_copy(env, before, ir, types, target, args, |ir, env, reg, b| {
+        ir.add_before(env, before, x86.mov_ri8(reg, b as u32));
+    });
 }
 
 ir::visitor! {
@@ -431,7 +411,7 @@ ir::visitor! {
     (%r = arith.CastFloatToInt x) => todo!("CastFloatToInt") as ();
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
-        create_args_copy(ctx, env, r, mc, x86, ir, types, b, &b_args);
+        create_args_copy(ctx, env, r, x86, ir, types, b, &b_args);
         x86.jmp(b)
     };
     (%r = cf.Branch (%cmp = arith.Eq a b) (@b1 b1_args) (@b2 b2_args)) if ctx.single_use(cmp) => {
@@ -482,7 +462,7 @@ ir::visitor! {
     (%r = cf.Branch cond (@b1 b1_args) (@b2 b2_args)) => {
         if let Some(b) = cond.into_bool() {
             let (target, args) = if b { (b1, b1_args.to_vec()) } else { (b2, b2_args.to_vec()) };
-            create_args_copy(ctx, env, r, mc, x86, ir, types, target, &args);
+            create_args_copy(ctx, env, r, x86, ir, types, target, &args);
             ir.replace(env, r, x86.jmp(target));
             return Some(None);
         }
