@@ -18,6 +18,9 @@ use crate::{
     int_size_of_ref,
 };
 
+const WZR: MCReg = MCReg::from_inner(Reg::wzr as u32);
+// const XZR: MCReg = MCReg::from_inner(Reg::xzr as u32);
+
 impl crate::InstructionSelector<Arm> for InstructionSelector {
     fn codegen(
         &self,
@@ -136,6 +139,15 @@ ir::visitor! {
             Size::S128 => todo!("128 bit ints")
         }
     };
+    (%r = arith.Add a b) => {
+        // TODO: different integer widths
+        arm.add_r32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b))
+    };
+    (%r = arith.LT a b) => {
+        // TODO: different integer widths
+        ir.add_before(env, r, arm.subs_r32(WZR, ctx.regs.get_one(a), ctx.regs.get_one(b)));
+        arm.csinc_32(ctx.regs.get_one(r), WZR, WZR, Cond::LT as u32)
+    };
     (%r = mem.Load ptr) => {
         ctx.load_store(ir, env, types, Insert::Before(r), true, arm, r, ptr);
         Rewrite::Rename(Ref::UNIT)
@@ -166,11 +178,11 @@ ir::visitor! {
             let b1_args = b1_args.to_vec();
             let b2_args = b2_args.to_vec();
             let cond = ctx.regs.get_one(cond);
-            ir.add_before(env, r, arm.subs_i32(MCReg::from_phys(Reg::wzr), cond, 0));
+            ir.add_before(env, r, arm.subs_i32(WZR, cond, 0));
             create_args_copy(ctx, env, r, arm, ir, types, b1, &b1_args);
-            ir.add_before(env, r, arm.bcond(b2, Cond::NE as u32));
+            ir.add_before(env, r, arm.bcond(b1, Cond::NE as u32));
             create_args_copy(ctx, env, r, arm, ir, types, b2, &b2_args);
-            arm.b(b1)
+            arm.b(b2)
         }
     };
     (%r = cf.Ret value) => {

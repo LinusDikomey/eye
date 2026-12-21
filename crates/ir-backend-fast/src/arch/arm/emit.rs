@@ -96,6 +96,12 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
+            I::add_r32 | I::add_r64 => add_sub_extended_scaled(
+                inst.op() == I::add_r64,
+                false,
+                false,
+                e.ir.typed_args(&inst),
+            ),
             I::sub_i32 | I::sub_i64 => add_sub_imm(
                 inst.op() == I::sub_i64,
                 true,
@@ -110,6 +116,13 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
+            I::subs_r32 | I::subs_r64 => add_sub_extended_scaled(
+                inst.op() == I::subs_i64,
+                true,
+                true,
+                e.ir.typed_args(&inst),
+            ),
+            I::csinc_32 | I::csinc_64 => csinc(inst.op() == I::csinc_64, e.ir.typed_args(&inst)),
             I::b | I::bcond => {
                 let (target, cond) = match inst.op() {
                     I::b => (e.ir.typed_args(&inst), None),
@@ -119,17 +132,15 @@ impl crate::Emit for Arm {
                     }
                     _ => unreachable!(),
                 };
-                let offset: u32 = e.text.len().try_into().unwrap();
                 let my_offset = e.offset_in_function();
-                if e.is_next(target) {
+                if cond.is_none() && e.is_next(target) {
                     return;
                 }
                 let offset = if let Some(known_target) = e.block_offset(target) {
-                    let offset = known_target.checked_signed_diff(my_offset).unwrap();
-                    assert!(offset < (1 << 26), "TODO: large offsets");
-                    offset
+                    known_target.checked_signed_diff(my_offset).unwrap()
                 } else {
-                    e.missing_block_addrs.push((offset, target));
+                    e.missing_block_addrs
+                        .push((my_offset, target, cond.is_some()));
                     0
                 };
                 if let Some(cond) = cond {
@@ -156,6 +167,20 @@ impl crate::Emit for Arm {
             }
         };
         e.text.extend(op.to_le_bytes());
+    }
+
+    fn replace_missing_block_addr(
+        text_from_offset: &mut [u8],
+        is_conditional: bool,
+        target_offset: i32,
+    ) {
+        let inst = u32::from_le_bytes(text_from_offset[..4].try_into().unwrap());
+        let inst = if is_conditional {
+            inst | BRANCH_COND_TARGET.encode(target_offset).unwrap() << BRANCH_COND_SHIFT
+        } else {
+            inst | BRANCH_TARGET.encode(target_offset).unwrap()
+        };
+        text_from_offset[..4].copy_from_slice(&inst.to_le_bytes());
     }
 }
 
@@ -203,8 +228,12 @@ macro_rules! encode {
     ($($rest: tt)*) => { encode!(@parse 32 $($rest)*) };
 }
 
+const BRANCH_TARGET: Imm = Imm::new(28, true, 4);
+const BRANCH_COND_TARGET: Imm = Imm::new(21, true, 4);
+const BRANCH_COND_SHIFT: u32 = 5;
+
 fn branch(link: bool, offset: i32) -> u32 {
-    let offset26 = Imm::new(28, true, 4).encode(offset).unwrap();
+    let offset26 = BRANCH_TARGET.encode(offset).unwrap();
     encode! {
         31 link,
         30..26 0b00101,
@@ -213,7 +242,7 @@ fn branch(link: bool, offset: i32) -> u32 {
 }
 
 fn branch_cond(offset: i32, cond: u8) -> u32 {
-    let offset19 = Imm::new(21, true, 4).encode(offset).unwrap();
+    let offset19 = BRANCH_COND_TARGET.encode(offset).unwrap();
     encode! {
         31..24 0b01010100,
         23..5 offset19,
@@ -320,12 +349,46 @@ fn add_sub_imm(
     }
 }
 
+fn add_sub_extended_scaled(
+    sf: bool,
+    sub: bool,
+    set_flags: bool,
+    (rd, rn, rm): (Reg, Reg, Reg),
+) -> u32 {
+    encode! {
+        31 sf,
+        30 sub,
+        29 set_flags,
+        28..24 0b01011,
+        23..22 0b00, // opt
+        21 true,
+        20..16 rm.index(),
+        15..13 0b000, // option
+        12..10 0b000, // imm3
+        9..5 rn.index(),
+        4..0 rd.index(),
+
+    }
+}
+
 fn adrp(rd: Reg, imm: u32) -> u32 {
     encode! {
         31 true,
         30..29 imm & 0b11,
         28..24 0b10000,
         23..5 imm >> 2,
+        4..0 rd.index(),
+    }
+}
+
+fn csinc(sf: bool, (rd, rn, rm, cond): (Reg, Reg, Reg, u32)) -> u32 {
+    encode! {
+        31 sf,
+        30..21 0b0011010100,
+        20..16 rm.index(),
+        15..12 cond ^ 0b0001,
+        11..10 0b01,
+        9..5 rn.index(),
         4..0 rd.index(),
     }
 }

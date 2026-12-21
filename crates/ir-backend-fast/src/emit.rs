@@ -15,6 +15,11 @@ pub trait Emit: McInst {
     fn implement_copy(text: &mut Vec<u8>, to: Self::Reg, from: Self::Reg);
     fn implement_stack_addr(text: &mut Vec<u8>, to: Self::Reg, slot: StackSlot);
     fn emit(e: &mut Emitter<Self::Reg>, inst: TypedInstruction<Self>);
+    fn replace_missing_block_addr(
+        text_from_offset: &mut [u8],
+        is_conditional: bool,
+        target_offset: i32,
+    );
 }
 
 pub struct Emitter<'a, R: Register> {
@@ -26,7 +31,8 @@ pub struct Emitter<'a, R: Register> {
     block_queue: VecDeque<BlockId>,
     queued_blocks: Bitmap,
     block_offsets: Box<[Option<u32>]>,
-    pub missing_block_addrs: Vec<(u32, BlockId)>,
+    /// (function_offset, target, is_conditional)
+    pub missing_block_addrs: Vec<(u32, BlockId, bool)>,
 }
 impl<'a, R: Register> Emitter<'a, R> {
     pub fn offset_in_function(&self) -> u32 {
@@ -122,13 +128,13 @@ pub fn emit<I: Emit>(
         }
     }
 
-    for (offset_location, block) in emitter.missing_block_addrs {
+    for (offset_location, target, is_conditional) in emitter.missing_block_addrs {
         // TODO: this should depend on the emitted architecture
-        let block_offset = emitter.block_offsets[block.idx()].unwrap();
-        let offset: i32 = (block_offset as i64 - offset_location as i64 - 4)
+        let block_offset = emitter.block_offsets[target.idx()].unwrap();
+        let offset: i32 = (block_offset as i64 - offset_location as i64)
             .try_into()
             .unwrap();
         let i = emitter.start + offset_location as usize;
-        emitter.text[i..i + 4].copy_from_slice(&offset.to_le_bytes());
+        I::replace_missing_block_addr(&mut emitter.text[i..], is_conditional, offset);
     }
 }

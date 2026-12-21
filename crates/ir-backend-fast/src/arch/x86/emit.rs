@@ -377,6 +377,14 @@ impl Emit for X86 {
             }
         }
     }
+
+    fn replace_missing_block_addr(
+        text_from_offset: &mut [u8],
+        _is_conditional: bool,
+        target_offset: i32,
+    ) {
+        text_from_offset.copy_from_slice(&target_offset.checked_sub(4).unwrap().to_le_bytes());
+    }
 }
 
 fn swap((a, b): (Reg, Reg)) -> (Reg, Reg) {
@@ -604,7 +612,7 @@ fn emit_jmp(e: &mut Emitter<Reg>, rel8_op: &[u8], rel32_op: &[u8], target: Block
     } else {
         e.text.extend(rel32_op);
         let offset = e.offset_in_function();
-        e.missing_block_addrs.push((offset, target));
+        e.missing_block_addrs.push((offset, target, false));
         e.text.extend(0i32.to_le_bytes());
     }
 }

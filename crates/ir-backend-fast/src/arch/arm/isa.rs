@@ -183,11 +183,20 @@ ir::instructions! {
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     add_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
+    add_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+    add_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
     subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
+
+    subs_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+    subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+
+    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32;
+    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32;
 
     b block: BlockId;
     bcond block: BlockId cond: Int32;
@@ -203,9 +212,12 @@ impl McInst for Arm {
 
     fn implicit_def(
         &self,
-        _abi: &'static dyn ir::mc::Abi<Self>,
+        abi: &'static dyn ir::mc::Abi<Self>,
     ) -> <Self::Reg as ir::mc::Register>::RegisterBits {
-        Reg::NO_BITS
+        match self {
+            Self::bl_function => abi.caller_saved(),
+            _ => Reg::NO_BITS,
+        }
     }
 
     fn implicit_use(
