@@ -167,17 +167,12 @@ impl Environment {
         &self.modules[module.0 as usize]
     }
 
-    // pub fn attach_body(&self, ir_id: FunctionId, (ir, types): (FunctionIr, crate::Types)) {
-    //     let func = &self.modules[ir_id.module.idx()].functions[ir_id.function.idx()];
-    //     func.ir.set(ir);
-    //     func.types = types;
-    // }
-
     pub fn get_inst_name(&self, inst: &Instruction) -> InstName<'_> {
         let module = self.get_module(inst.module());
         InstName {
             module: &module.name,
             function: &module[inst.function.function].name,
+            is_alias: false,
         }
     }
 }

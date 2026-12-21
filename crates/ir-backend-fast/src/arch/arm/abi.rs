@@ -127,7 +127,7 @@ impl Abi<Arm> for ArmAbi {
             value,
             storage,
         );
-        ir.replace(env, r, arm.ret0(MCReg::from_phys(Reg::x30)));
+        ir.replace(env, r, arm.ret_0(MCReg::from_phys(Reg::x30)));
     }
 
     fn caller_saved(&self) -> RegBits {

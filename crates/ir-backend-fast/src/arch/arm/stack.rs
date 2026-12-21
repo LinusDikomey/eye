@@ -105,7 +105,7 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                     env,
                     start,
                     self.arm
-                        .stp64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
+                        .stp_64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                 );
                 ir.add_before(env, start, self.arm.add_i64(x29, sp, sp_decrement - 16));
             }
@@ -123,7 +123,7 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                             env,
                             r,
                             self.arm
-                                .ldp64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
+                                .ldp_64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                         );
                     }
                     ir.add_before(env, r, self.arm.add_i64(sp, sp, sp_decrement));

@@ -286,7 +286,7 @@ impl BlockId {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockTarget<'a>(pub BlockId, pub Cow<'a, [Ref]>);
 impl BlockTarget<'static> {
     pub fn new(block: BlockId) -> Self {
@@ -294,9 +294,16 @@ impl BlockTarget<'static> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct MCReg(u32);
+impl PartialEq for MCReg {
+    fn eq(&self, other: &Self) -> bool {
+        // note that equality ignores the dead bit
+        (self.0 & !Self::DEAD_BIT) == (other.0 & !Self::DEAD_BIT)
+    }
+}
+impl Eq for MCReg {}
 impl fmt::Debug for MCReg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self}")
@@ -371,7 +378,7 @@ impl MCReg {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MCRegOffset(pub MCReg, pub i32);
 impl MCRegOffset {}
 
@@ -407,6 +414,9 @@ pub struct Function {
     flags: InstFlags,
     return_type: Option<TypeId>,
     pub(crate) ir: OnceCell<FunctionIr>,
+    /// Preferred displays with some fixed parameters. Note that aliases are checked in order so
+    /// more specific/preferred aliases should come first here.
+    aliases: Box<[Alias]>,
 }
 impl Index<TypeId> for Function {
     type Output = Type;
@@ -425,6 +435,7 @@ impl Function {
             flags: InstFlags::default(),
             return_type: None,
             ir: OnceCell::new(),
+            aliases: Box::new([]),
         }
     }
 
@@ -443,6 +454,7 @@ impl Function {
             flags: InstFlags::default(),
             return_type: Some(return_type),
             ir: OnceCell::from(ir),
+            aliases: Box::new([]),
         }
     }
 
@@ -461,6 +473,7 @@ impl Function {
             flags: InstFlags::default(),
             return_type: Some(return_type),
             ir: OnceCell::new(),
+            aliases: Box::new([]),
         }
     }
 
@@ -478,7 +491,18 @@ impl Function {
             flags: attrs.flags,
             return_type: None,
             ir: OnceCell::new(),
+            aliases: Box::new([]),
         }
+    }
+
+    pub fn with_aliases(mut self, aliases: Box<[Alias]>) -> Self {
+        debug_assert!(self.aliases.is_empty(), "Aliases set multiple times");
+        self.aliases = aliases;
+        self
+    }
+
+    pub fn aliases(&self) -> &[Alias] {
+        &self.aliases
     }
 
     pub fn take_body(&mut self) -> Option<FunctionIr> {
@@ -528,6 +552,14 @@ impl Function {
     pub fn flags(&self) -> InstFlags {
         self.flags
     }
+}
+
+/// represents an alias of an instruction where some of the parameters are pre-defined. Display
+/// will prioritize an alias if the specified parameters match and omit them from the argument
+/// list.
+pub struct Alias {
+    pub name: Box<str>,
+    pub known_params: Box<[Option<Argument<'static>>]>,
 }
 
 pub struct Global {
@@ -1869,6 +1901,17 @@ macro_rules! instructions_inner {
 }
 
 #[macro_export]
+#[doc(hidden)]
+macro_rules! __alias_arg {
+    (_) => {
+        ::core::option::Option::None
+    };
+    ($value: expr) => {
+        ::core::option::Option::Some($crate::Argument::from($value))
+    };
+}
+
+#[macro_export]
 macro_rules! instructions {
     (
         $module_name: ident
@@ -1887,6 +1930,7 @@ macro_rules! instructions {
             )*
             $(!$attr: ident $(= $attr_value: expr)?),*
             $(=> $return: ident)?
+            $(, > $alias_name: ident $($alias_arg: tt),*)*
             ;
         )*
     ) => {
@@ -1944,7 +1988,18 @@ macro_rules! instructions {
                                  $crate::Types::new(),
                                  vec![ $( $crate::Parameter::$arg $(( $($arg_param),* ))*, )* ].into_boxed_slice(),
                                  attrs,
-                            )
+                            ).with_aliases(Box::new([
+                                $(
+                                    $crate::Alias {
+                                        name: stringify!($alias_name).into(),
+                                        known_params: Box::new([
+                                            $(
+                                                $crate::__alias_arg!($alias_arg),
+                                            )*
+                                        ]),
+                                    }
+                                )*
+                            ]))
                         },
                     )*
                 ]

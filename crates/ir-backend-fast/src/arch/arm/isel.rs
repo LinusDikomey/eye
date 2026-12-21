@@ -12,14 +12,11 @@ use ir::{
 use crate::{
     IselCtx, Size,
     arch::{
-        arm::isa::{Arm, Cond, Reg, RegClass},
+        arm::isa::{Arm, Cond, Reg, RegClass, WZR},
         prepare_isel,
     },
     int_size_of_ref,
 };
-
-const WZR: MCReg = MCReg::from_inner(Reg::wzr as u32);
-// const XZR: MCReg = MCReg::from_inner(Reg::xzr as u32);
 
 impl crate::InstructionSelector<Arm> for InstructionSelector {
     fn codegen(
@@ -106,11 +103,11 @@ ir::visitor! {
         match int_size_of_ref(r, ir, types) {
             Size::S8 => {
                 let reg = ctx.regs.get_one(r);
-                ir.replace(env, r, arm.movz32(reg, 0, x as i8 as u32));
+                ir.replace(env, r, arm.movz_32(reg, 0, x as i8 as u32));
             }
             Size::S16 => {
                 let reg = ctx.regs.get_one(r);
-                ir.replace(env, r, arm.movz32(reg, 0, x as i16 as u32));
+                ir.replace(env, r, arm.movz_32(reg, 0, x as i16 as u32));
             }
             size @ (Size::S32 | Size::S64) => {
                 let reg = ctx.regs.get_one(r);
@@ -121,13 +118,13 @@ ir::visitor! {
                     let imm = (value >> (16 * hw)) as u16;
                     if imm == 0 && value != 0 { continue }
                     match (first, size) {
-                        (true, Size::S64) => ir.replace(env, r, arm.movz64(reg, hw, imm.into())),
-                        (true, _) => ir.replace(env, r, arm.movz32(reg, hw, imm.into())),
+                        (true, Size::S64) => ir.replace(env, r, arm.movz_64(reg, hw, imm.into())),
+                        (true, _) => ir.replace(env, r, arm.movz_32(reg, hw, imm.into())),
                         (false, Size::S64) => {
-                            ir.add_after(env, r, arm.movk64(reg, hw, imm.into()));
+                            ir.add_after(env, r, arm.movk_64(reg, hw, imm.into()));
                         }
                         (false, _) => {
-                            ir.add_after(env, r, arm.movk32(reg, hw, imm.into()));
+                            ir.add_after(env, r, arm.movk_32(reg, hw, imm.into()));
                         }
                     }
                     if value == 0 {
@@ -236,7 +233,7 @@ fn create_args_copy(
     args: &[Ref],
 ) {
     ctx.create_args_copy(env, before, ir, types, target, args, |ir, env, reg, b| {
-        ir.add_before(env, before, arm.movz32(reg, 0, b as u32));
+        ir.add_before(env, before, arm.movz_32(reg, 0, b as u32));
     });
 }
 
@@ -266,13 +263,13 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldrb32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.ldrb_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     } else {
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.strb32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.strb_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     }
                 }
@@ -284,13 +281,13 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldrh32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.ldrh_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     } else {
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.strh32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.strh_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     }
                 }
@@ -302,13 +299,13 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldr32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.ldr_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     } else {
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.str32(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.str_32(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     }
                 }
@@ -320,7 +317,7 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldr64(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.ldr_64(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     } else {
                         ir.add_before_or_after(
@@ -338,13 +335,13 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.ldp64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
+                            arm.ldp_64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
                         );
                     } else {
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.stp64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
+                            arm.stp_64(regs[0], regs[1], MCRegOffset(ptr, offset as i32)),
                         );
                     }
                 }

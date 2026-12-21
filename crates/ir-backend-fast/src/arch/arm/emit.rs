@@ -35,32 +35,36 @@ impl crate::Emit for Arm {
     fn emit(e: &mut Emitter, inst: ir::TypedInstruction<Self>) {
         use Arm as I;
         let op: u32 = match inst.op() {
-            I::orr32 => orr(e.ir.typed_args(&inst), false),
-            I::orr64 => orr(e.ir.typed_args(&inst), true),
-            I::movz32 | I::movz64 => mov_imm(0b10, e.ir.typed_args(&inst), inst.op() == I::movz64),
-            I::movk32 | I::movk64 => mov_imm(0b11, e.ir.typed_args(&inst), inst.op() == I::movk64),
-            I::ldrb32
-            | I::ldrh32
-            | I::ldr32
-            | I::ldr64
-            | I::strb32
-            | I::strh32
-            | I::str32
+            I::orr_32 => orr(e.ir.typed_args(&inst), false),
+            I::orr_64 => orr(e.ir.typed_args(&inst), true),
+            I::movz_32 | I::movz_64 => {
+                mov_imm(0b10, e.ir.typed_args(&inst), inst.op() == I::movz_64)
+            }
+            I::movk_32 | I::movk_64 => {
+                mov_imm(0b11, e.ir.typed_args(&inst), inst.op() == I::movk_64)
+            }
+            I::ldrb_32
+            | I::ldrh_32
+            | I::ldr_32
+            | I::ldr_64
+            | I::strb_32
+            | I::strh_32
+            | I::str_32
             | I::str64 => {
-                let is_load = matches!(inst.op(), I::ldrb32 | I::ldrh32 | I::ldr32 | I::ldr64);
+                let is_load = matches!(inst.op(), I::ldrb_32 | I::ldrh_32 | I::ldr_32 | I::ldr_64);
                 let (dst, mem): (Reg, RegOffset) = e.ir.typed_args(&inst);
                 let mut offset = mem.1;
                 let size = match inst.op() {
-                    I::ldrb32 | I::strb32 => Size::S1,
-                    I::ldrh32 | I::strh32 => {
+                    I::ldrb_32 | I::strb_32 => Size::S1,
+                    I::ldrh_32 | I::strh_32 => {
                         offset >>= 1;
                         Size::S2
                     }
-                    I::ldr32 | I::str32 => {
+                    I::ldr_32 | I::str_32 => {
                         offset >>= 2;
                         Size::S4
                     }
-                    I::ldr64 | I::str64 => {
+                    I::ldr_64 | I::str64 => {
                         offset >>= 3;
                         Size::S8
                     }
@@ -71,11 +75,11 @@ impl crate::Emit for Arm {
                 }
                 load_store_unsigned_imm(is_load, size, offset as u16, mem.0, dst)
             }
-            I::ldp32 | I::ldp64 | I::stp32 | I::stp64 => {
-                let is_load = matches!(inst.op(), I::ldp32 | I::ldp64);
+            I::ldp_32 | I::ldp_64 | I::stp_32 | I::stp_64 => {
+                let is_load = matches!(inst.op(), I::ldp_32 | I::ldp_64);
                 let (dst1, dst2, mem): (Reg, Reg, RegOffset) = e.ir.typed_args(&inst);
                 load_store_pair_signed_imm(
-                    if matches!(inst.op(), I::ldp64 | I::stp64) {
+                    if matches!(inst.op(), I::ldp_64 | I::stp_64) {
                         0b10
                     } else {
                         0b00
@@ -87,7 +91,7 @@ impl crate::Emit for Arm {
                     dst1,
                 )
             }
-            I::ret0 | I::ret64 | I::ret128 => ret(e.ir.typed_args(&inst)),
+            I::ret_0 | I::ret_64 | I::ret1_28 => ret(e.ir.typed_args(&inst)),
 
             I::add_i32 | I::add_i64 => add_sub_imm(
                 inst.op() == I::add_i64,

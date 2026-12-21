@@ -174,10 +174,15 @@ impl fmt::Display for FunctionDisplay<'_> {
 pub struct InstName<'a> {
     pub module: &'a str,
     pub function: &'a str,
+    pub is_alias: bool,
 }
 impl<'a> fmt::Display for InstName<'a> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        cwrite!(f, "#c<{}>.#b<{}>", self.module, self.function)
+        if self.is_alias {
+            cwrite!(f, "#c<{}>.#b;i<{}>", self.module, self.function)
+        } else {
+            cwrite!(f, "#c<{}>.#b<{}>", self.module, self.function)
+        }
     }
 }
 
@@ -294,6 +299,23 @@ impl<'a, R: Register> fmt::Display for InstructionDisplay<'a, R> {
         let called_module = &env.modules[inst.function.module.0 as usize];
         let called = &called_module.functions[inst.function.function.0 as usize];
 
+        let mut alias = None;
+
+        let args = inst.args_inner(&called.params, called.varargs, &ir.blocks, &ir.extra);
+
+        'aliases: for available_alias in called.aliases() {
+            for (arg, known) in args.clone().zip(&available_alias.known_params) {
+                if let Some(known) = known
+                    && arg != *known
+                {
+                    continue 'aliases;
+                }
+            }
+            // alias matches
+            alias = Some(available_alias);
+            break 'aliases;
+        }
+
         cwrite!(f, "    ")?;
         let has_value = !called.flags.terminator()
             && !matches!(types[inst.ty], crate::Type::Tuple(members) if members.count == 0);
@@ -308,15 +330,13 @@ impl<'a, R: Register> fmt::Display for InstructionDisplay<'a, R> {
                 write!(f, " ")?;
             }
         }
-        write!(
-            f,
-            "{}",
-            InstName {
-                module: &called_module.name,
-                function: &called.name,
-            }
-        )?;
-        for (arg, param) in inst
+        let name = InstName {
+            module: &called_module.name,
+            function: alias.map_or(&called.name, |a| &a.name),
+            is_alias: alias.is_some(),
+        };
+        write!(f, "{name}",)?;
+        for ((arg, param), alias_known) in inst
             .args_inner(&called.params, called.varargs, &ir.blocks, &ir.extra)
             .zip(
                 called
@@ -325,7 +345,16 @@ impl<'a, R: Register> fmt::Display for InstructionDisplay<'a, R> {
                     .copied()
                     .chain(std::iter::repeat(called.varargs.unwrap_or(Parameter::Ref))),
             )
+            .zip(
+                alias
+                    .iter()
+                    .flat_map(|alias| alias.known_params.iter())
+                    .chain(std::iter::repeat(&None)),
+            )
         {
+            if alias_known.is_some() {
+                continue;
+            }
             match arg {
                 Argument::Ref(r) => write!(f, " {r}")?,
                 Argument::BlockId(id) => cwrite!(f, " {}", id)?,

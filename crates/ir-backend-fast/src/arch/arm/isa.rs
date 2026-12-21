@@ -1,7 +1,7 @@
 use std::ops;
 
 use ir::{
-    Imm, Usage,
+    Imm, MCReg, Usage,
     mc::{McInst, Register},
 };
 
@@ -90,6 +90,8 @@ impl Reg {
 }
 
 pub const TMP_REGISTER: Reg = Reg::x16; // IP0
+pub const WZR: MCReg = MCReg::from_inner(Reg::wzr as u32);
+pub const XZR: MCReg = MCReg::from_inner(Reg::xzr as u32);
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -151,34 +153,36 @@ ir::instructions! {
 
     !all_return unit
 
-    orr32 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
-    orr64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+    orr_32 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    > mov_32 _, WZR, _;
+    orr_64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    > mov_64 _, WZR, _;
 
     // shift = hw * 16
-    movz32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
-    movz64 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
-    movk32 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
-    movk64 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
+    movz_32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
+    movz_64 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
+    movk_32 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
+    movk_64 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
 
-    ldrb32 dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U12);
-    ldrh32 dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U13A2);
-    ldr32  dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U14A4);
-    ldr64  dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U15A8);
+    ldrb_32 dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U12);
+    ldrh_32 dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U13A2);
+    ldr_32  dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U14A4);
+    ldr_64  dst: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, U15A8);
 
-    strb32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U12);
-    strh32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U13A2);
-    str32  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U14A4);
+    strb_32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U12);
+    strh_32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U13A2);
+    str_32  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U14A4);
     str64  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U15A8);
 
-    ldp32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
-    ldp64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
+    ldp_32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
+    ldp_64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
 
-    stp32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
-    stp64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
+    stp_32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
+    stp_64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
 
-    ret0   target: MCReg(Usage::Use);
-    ret64  target: MCReg(Usage::Use);
-    ret128 target: MCReg(Usage::Use);
+    ret_0   target: MCReg(Usage::Use);
+    ret_64  target: MCReg(Usage::Use);
+    ret1_28 target: MCReg(Usage::Use);
 
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     add_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
@@ -189,14 +193,20 @@ ir::instructions! {
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
-    subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
-    subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
+    subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
+    > cmp_i32 WZR, _, _;
+    subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
+    > cmp_i64 XZR, _, _;
 
-    subs_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
-    subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
+    subs_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    > cmp_r32  WZR, _, _;
+    subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    > cmp_r64  XZR, _, _;
 
-    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32;
-    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32;
+    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32,
+    > cset_32 _, WZR, WZR, _;
+    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32,
+    > cset_64 _, XZR, XZR, _;
 
     b block: BlockId;
     bcond block: BlockId cond: Int32;
@@ -229,7 +239,7 @@ impl McInst for Arm {
 }
 impl Arm {
     pub fn is_ret(&self) -> bool {
-        matches!(self, Self::ret0 | Self::ret64 | Self::ret128)
+        matches!(self, Self::ret_0 | Self::ret_64 | Self::ret1_28)
     }
 
     pub fn is_call(&self) -> bool {

@@ -3,7 +3,7 @@ use crate::{
     TypeId, Usage,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Argument<'a> {
     Ref(Ref),
     BlockId(BlockId),

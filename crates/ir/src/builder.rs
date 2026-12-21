@@ -237,6 +237,7 @@ impl<Env: HasEnvironment> Builder<Env> {
             flags: InstFlags::default(),
             return_type: Some(return_type),
             ir: OnceCell::from(ir),
+            aliases: Box::new([]),
         }
     }
 
