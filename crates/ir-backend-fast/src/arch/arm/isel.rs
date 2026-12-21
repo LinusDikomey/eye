@@ -136,9 +136,25 @@ ir::visitor! {
             Size::S128 => todo!("128 bit ints")
         }
     };
+    (%r = arith.Neg a) => {
+        // TODO: different integer widths
+        arm.sub_e32(ctx.regs.get_one(r), WZR, ctx.regs.get_one(a))
+    };
+    (%r = arith.Not a) => {
+        arm.subs_i32(WZR, ctx.regs.get_one(a), 1);
+        arm.csinc_32(ctx.regs.get_one(r), WZR, WZR, Cond::NE as u32)
+    };
     (%r = arith.Add a b) => {
         // TODO: different integer widths
         arm.add_r32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b))
+    };
+    (%r = arith.Sub a b) => {
+        // TODO: different integer widths
+        arm.sub_e32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b))
+    };
+    (%r = arith.Mul a b) => {
+        // TODO: different integer widths
+        arm.madd_32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b), WZR)
     };
     (%r = arith.LT a b) => {
         // TODO: different integer widths

@@ -193,6 +193,14 @@ ir::instructions! {
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
+    sub_r32 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use),
+    > neg_r32 _, WZR, _;
+    sub_r64 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use),
+    > neg_r64 _, WZR, _;
+
+    sub_e32 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
+    sub_e64 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
+
     subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
     > cmp_i32 WZR, _, _;
     subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
@@ -203,9 +211,15 @@ ir::instructions! {
     subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
     > cmp_r64  XZR, _, _;
 
-    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32,
+    madd_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
+    > mul_32 _, _, _, WZR;
+
+    madd_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
+    > mul_64 _, _, _, XZR;
+
+    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32,
     > cset_32 _, WZR, WZR, _;
-    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Def) m: MCReg(Usage::Def) flags: Int32,
+    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32,
     > cset_64 _, XZR, XZR, _;
 
     b block: BlockId;

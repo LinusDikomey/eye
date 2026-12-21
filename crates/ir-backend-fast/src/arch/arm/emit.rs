@@ -100,7 +100,7 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
-            I::add_r32 | I::add_r64 => add_sub_extended_scaled(
+            I::add_r32 | I::add_r64 => add_sub_shifted(
                 inst.op() == I::add_r64,
                 false,
                 false,
@@ -113,6 +113,12 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
+            I::sub_r32 | I::sub_r64 => {
+                add_sub_shifted(inst.op() == I::sub_e64, true, false, e.ir.typed_args(&inst))
+            }
+            I::sub_e32 | I::sub_e64 => {
+                add_sub_extended(inst.op() == I::sub_e64, true, false, e.ir.typed_args(&inst))
+            }
             I::subs_i32 | I::subs_i64 => add_sub_imm(
                 inst.op() == I::subs_i64,
                 true,
@@ -120,12 +126,10 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
-            I::subs_r32 | I::subs_r64 => add_sub_extended_scaled(
-                inst.op() == I::subs_i64,
-                true,
-                true,
-                e.ir.typed_args(&inst),
-            ),
+            I::subs_r32 | I::subs_r64 => {
+                add_sub_shifted(inst.op() == I::subs_r64, true, true, e.ir.typed_args(&inst))
+            }
+            I::madd_32 | I::madd_64 => madd(inst.op() == I::madd_64, e.ir.typed_args(&inst)),
             I::csinc_32 | I::csinc_64 => csinc(inst.op() == I::csinc_64, e.ir.typed_args(&inst)),
             I::b | I::bcond => {
                 let (target, cond) = match inst.op() {
@@ -353,12 +357,7 @@ fn add_sub_imm(
     }
 }
 
-fn add_sub_extended_scaled(
-    sf: bool,
-    sub: bool,
-    set_flags: bool,
-    (rd, rn, rm): (Reg, Reg, Reg),
-) -> u32 {
+fn add_sub_extended(sf: bool, sub: bool, set_flags: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
     encode! {
         31 sf,
         30 sub,
@@ -367,11 +366,26 @@ fn add_sub_extended_scaled(
         23..22 0b00, // opt
         21 true,
         20..16 rm.index(),
-        15..13 0b000, // option
+        15..13 0b010, // option
         12..10 0b000, // imm3
         9..5 rn.index(),
         4..0 rd.index(),
 
+    }
+}
+
+fn add_sub_shifted(sf: bool, sub: bool, set_flags: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
+    encode! {
+        31 sf,
+        30 sub,
+        29 set_flags,
+        28..24 0b01011,
+        23..22 0b00, // shift
+        21 false,
+        20..16 rm.index(),
+        15..10 0b000000, // imm6
+        9..5 rn.index(),
+        4..0 rd.index(),
     }
 }
 
@@ -381,6 +395,18 @@ fn adrp(rd: Reg, imm: u32) -> u32 {
         30..29 imm & 0b11,
         28..24 0b10000,
         23..5 imm >> 2,
+        4..0 rd.index(),
+    }
+}
+
+fn madd(sf: bool, (rd, rn, rm, ra): (Reg, Reg, Reg, Reg)) -> u32 {
+    encode! {
+        31 sf,
+        30..21 0b0011011000,
+        20..16 rm.index(),
+        15 false,
+        14..10 ra.index(),
+        9..5 rn.index(),
         4..0 rd.index(),
     }
 }
