@@ -32,7 +32,7 @@ impl FunctionPass<BackendState> for StackFrameHandling {
         state: &mut BackendState,
     ) -> (ir::FunctionIr, Option<ir::Types>) {
         let mut ir = IrModify::new(ir);
-        let mut stack_size: u64 = 0;
+        let mut stack_size: u64 = state.call_size;
         let mut max_align = 1;
 
         let stack_offsets: Box<[_]> = state

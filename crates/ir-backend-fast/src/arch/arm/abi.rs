@@ -1,13 +1,14 @@
-use std::convert::Infallible;
+use std::{convert::Infallible, num::NonZero};
 
 use ir::{
-    Argument, BlockId, Environment, MCReg, ModuleOf, Primitive, PrimitiveInfo, Ref, Type, Types,
+    Argument, BlockId, Environment, Layout, MCReg, ModuleOf, Primitive, PrimitiveInfo, Ref, Type,
+    Types,
     mc::{Abi, BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     slots::Slots,
 };
 
-use crate::arch::arm::isa::{Arm, Reg, RegBits, TMP_REGISTER};
+use crate::arch::arm::isa::{Arm, Reg, RegBits, SP, TMP_REGISTER};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ArmAbi {
@@ -28,10 +29,12 @@ impl Abi<Arm> for ArmAbi {
         _state: &mut BackendState,
     ) {
         let before = Ref::index(ir.get_block(BlockId::ENTRY).body_idx);
-        let mut param_alloc = ParamAllocator::new();
+        let mut param_alloc = ParamAllocator::new(*self);
         for arg in args.iter() {
-            let location = classify(types, types[ir.get_ref_ty(arg)], env.primitives());
-            let storage = param_alloc.alloc(location, *self);
+            let arg_ty = types[ir.get_ref_ty(arg)];
+            let location = classify(types, arg_ty, env.primitives());
+            let layout = ir::type_layout(arg_ty, types, env.primitives());
+            let storage = param_alloc.alloc(location, layout);
             extract_regs(
                 ir,
                 env,
@@ -56,9 +59,11 @@ impl Abi<Arm> for ArmAbi {
         types: &ir::Types,
         regs: &ir::slots::Slots<ir::MCReg>,
         skip_first_arg: bool,
-        _state: &mut BackendState,
+        state: &mut BackendState,
     ) {
         let inst = ir.get_inst(call_inst);
+        let varargs = env[inst.function_id()].varargs().is_some();
+        let param_count = env[inst.function_id()].params().len();
         let args = ir
             .args_iter(inst, env)
             .skip(skip_first_arg as usize)
@@ -70,10 +75,18 @@ impl Abi<Arm> for ArmAbi {
             });
         // PERF: collecting here to not borrow ir
         let args: Box<[Ref]> = args.collect();
-        let mut alloc = ParamAllocator::new();
-        for arg in args {
-            let location = classify(types, types[ir.get_ref_ty(arg)], env.primitives());
-            let storage = alloc.alloc(location, *self);
+        let mut alloc = ParamAllocator::new(*self);
+        for (i, arg) in args.into_iter().enumerate() {
+            let is_vararg = i >= param_count;
+            debug_assert!(!is_vararg || varargs, "Too many parameters");
+            let arg_ty = types[ir.get_ref_ty(arg)];
+            let location = classify(types, arg_ty, env.primitives());
+            let layout = ir::type_layout(arg_ty, types, env.primitives());
+            let storage = if is_vararg {
+                alloc.alloc_stack(layout, true)
+            } else {
+                alloc.alloc(location, layout)
+            };
             insert_regs(
                 ir,
                 env,
@@ -86,8 +99,11 @@ impl Abi<Arm> for ArmAbi {
                 storage,
             );
         }
-        let ret_location = classify(types, types[ir.get_ref_ty(call_inst)], env.primitives());
-        let storage = ParamAllocator::new().alloc(ret_location, *self);
+        state.require_call_space(alloc.nsaa.into());
+        let return_ty = types[ir.get_ref_ty(call_inst)];
+        let ret_location = classify(types, return_ty, env.primitives());
+        let return_layout = ir::type_layout(return_ty, types, env.primitives());
+        let storage = ParamAllocator::new(*self).alloc(ret_location, return_layout);
         extract_regs(
             ir,
             env,
@@ -113,9 +129,11 @@ impl Abi<Arm> for ArmAbi {
         r: Ref,
         _state: &mut BackendState,
     ) {
-        let location = classify(types, types[ir.get_ref_ty(value)], env.primitives());
-        let mut alloc = ParamAllocator::new();
-        let storage = alloc.alloc(location, *self);
+        let return_ty = types[ir.get_ref_ty(value)];
+        let location = classify(types, return_ty, env.primitives());
+        let layout = ir::type_layout(return_ty, types, env.primitives());
+        let mut alloc = ParamAllocator::new(*self);
+        let storage = alloc.alloc(location, layout);
         insert_regs(
             ir,
             env,
@@ -183,8 +201,8 @@ pub const FRAME_POINTER: Reg = Reg::x29;
 
 const RETURN_REGS: [[Reg; 2]; 2] = [[Reg::x0, Reg::w0], [Reg::x1, Reg::w1]];
 
-#[derive(Default)]
 struct ParamAllocator {
+    target: ArmAbi,
     /// next general register number
     ngrn: u8,
     /// next simd (and floating point) register number
@@ -194,11 +212,27 @@ struct ParamAllocator {
     nsaa: u32,
 }
 impl ParamAllocator {
-    fn new() -> Self {
-        Self::default()
+    fn new(target: ArmAbi) -> Self {
+        Self {
+            target,
+            ngrn: 0,
+            nsrn: 0,
+            nsaa: 0,
+        }
     }
 
-    fn alloc(&mut self, location: Location, target: ArmAbi) -> Storage {
+    fn alloc_stack(&mut self, layout: Layout, is_vararg: bool) -> Storage {
+        let mut align = layout.align;
+        if is_vararg || self.target != ArmAbi::Darwin64 {
+            align = align.max(NonZero::new(8).unwrap());
+        }
+        self.nsaa = self.nsaa.next_multiple_of(align.get() as u32);
+        let offset = self.nsaa;
+        self.nsaa += layout.size as u32;
+        Storage::Stack(offset)
+    }
+
+    fn alloc(&mut self, location: Location, layout: Layout) -> Storage {
         match location {
             Location::Registers {
                 classes: [class, AbiClass::None],
@@ -208,7 +242,7 @@ impl ParamAllocator {
                     AbiClass::None => Reg::xzr,
                     AbiClass::Core(width) => {
                         if self.ngrn == 8 {
-                            todo!("stack params")
+                            return self.alloc_stack(layout, false);
                         }
                         let reg = ABI_PARAM_REGISTERS_INTEGER[self.ngrn as usize][width as usize];
                         self.ngrn += 1;
@@ -216,7 +250,7 @@ impl ParamAllocator {
                     }
                     AbiClass::SimdFp(width) => {
                         if self.nsrn == 8 {
-                            todo!("stack params")
+                            return self.alloc_stack(layout, false);
                         }
                         let reg = ABI_PARAM_REGISTERS_SIMD[self.nsrn as usize][width as usize];
                         self.nsrn += 1;
@@ -234,12 +268,13 @@ impl ParamAllocator {
                     (AbiClass::Core(_), AbiClass::Core(_)),
                     "Should only have 2 core classes for larger types/aggregates"
                 );
-                if align_16 && target != ArmAbi::Darwin64 {
+                if align_16 && self.target != ArmAbi::Darwin64 {
                     // align up to next even register number
                     self.ngrn = self.ngrn.next_multiple_of(2);
                 }
                 if self.ngrn >= 7 {
-                    todo!("stack params")
+                    self.ngrn = 8;
+                    return self.alloc_stack(layout, false);
                 }
                 let regs = [
                     ABI_PARAM_REGISTERS_INTEGER[self.ngrn as usize][0],
@@ -264,13 +299,24 @@ impl ParamAllocator {
                     } else {
                         8
                     };
-                    self.nsaa = self.nsaa.next_multiple_of(size);
-                    let i = self.nsaa;
-                    self.nsaa += size;
-                    Storage::Stack(i)
+                    self.alloc_stack(
+                        Layout {
+                            size: size * u64::from(count),
+                            align: NonZero::new(size).unwrap(),
+                        },
+                        false,
+                    )
                 }
             }
-            Location::Memory => todo!("memory params"),
+            Location::Memory => {
+                if self.ngrn < 8 {
+                    let reg = ABI_PARAM_REGISTERS_INTEGER[self.ngrn as usize][0];
+                    self.ngrn += 1;
+                    Storage::Registers([reg, Reg::xzr])
+                } else {
+                    self.alloc_stack(Layout::PTR, false)
+                }
+            }
         }
     }
 }
@@ -381,9 +427,6 @@ fn insert_regs(
     if value == Ref::UNIT {
         return;
     }
-    let Storage::Registers([dst_a, dst_b]) = storage else {
-        todo!()
-    };
     let mut first_inserted_a = true;
     let mut first_inserted_b = true;
     regs.visit_primitive_slots::<Infallible, _>(
@@ -391,38 +434,83 @@ fn insert_regs(
         types[ir.get_ref_ty(value)],
         types,
         env.primitives(),
-        |regs, _p, offset| {
+        |regs, p, offset| {
             match regs {
                 [] => {}
-                &[src] => {
-                    let first;
-                    let (dst, reg_offset) = if offset >= 8 {
-                        first = first_inserted_b;
-                        first_inserted_b = false;
-                        (dst_b, (offset - 8) as u8)
-                    } else {
-                        first = first_inserted_a;
-                        first_inserted_a = false;
-                        (dst_a, offset as u8)
-                    };
-                    insert(ir, env, mc, arm, position, dst, src, reg_offset, first)
-                }
+                &[src] => match storage {
+                    Storage::Registers([dst_a, dst_b]) => {
+                        let first;
+                        let (dst, reg_offset) = if offset >= 8 {
+                            first = first_inserted_b;
+                            first_inserted_b = false;
+                            (dst_b, (offset - 8) as u8)
+                        } else {
+                            first = first_inserted_a;
+                            first_inserted_a = false;
+                            (dst_a, offset as u8)
+                        };
+                        insert(ir, env, mc, arm, position, dst, src, reg_offset, first)
+                    }
+                    Storage::Stack(stack_offset) => {
+                        let offset =
+                            i32::try_from(stack_offset + u32::try_from(offset).unwrap()).unwrap();
+                        match p.byte_size().get() {
+                            1 => ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.strb_32(src, ir::MCRegOffset(SP, offset)),
+                            ),
+                            2 => ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.strh_32(src, ir::MCRegOffset(SP, offset)),
+                            ),
+                            4 => ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.str_32(src, ir::MCRegOffset(SP, offset)),
+                            ),
+                            8 => ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.str_64(src, ir::MCRegOffset(SP, offset)),
+                            ),
+                            _ => unreachable!(),
+                        };
+                    }
+                    _ => todo!(),
+                },
                 &[src_a, src_b] => {
                     debug_assert_eq!(offset, 0);
                     debug_assert!(first_inserted_a && first_inserted_b);
-                    ir.add_before_or_after(
-                        env,
-                        position,
-                        parallel_copy(
-                            mc,
-                            &[
-                                MCReg::from_phys(dst_a),
-                                src_a,
-                                MCReg::from_phys(dst_b),
-                                src_b,
-                            ],
-                        ),
-                    );
+                    match storage {
+                        Storage::Registers([dst_a, dst_b]) => {
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                parallel_copy(
+                                    mc,
+                                    &[
+                                        MCReg::from_phys(dst_a),
+                                        src_a,
+                                        MCReg::from_phys(dst_b),
+                                        src_b,
+                                    ],
+                                ),
+                            );
+                        }
+                        Storage::Stack(stack_offset) => {
+                            let offset =
+                                i32::try_from(stack_offset + u32::try_from(offset).unwrap())
+                                    .unwrap();
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.stp_64(src_a, src_b, ir::MCRegOffset(SP, offset)),
+                            );
+                        }
+                        _ => todo!(),
+                    }
                 }
                 _ => unreachable!(),
             }

@@ -92,6 +92,7 @@ impl Reg {
 pub const TMP_REGISTER: Reg = Reg::x16; // IP0
 pub const WZR: MCReg = MCReg::from_inner(Reg::wzr as u32);
 pub const XZR: MCReg = MCReg::from_inner(Reg::xzr as u32);
+pub const SP: MCReg = MCReg::from_inner(Reg::sp as u32);
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -172,13 +173,13 @@ ir::instructions! {
     strb_32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U12);
     strh_32 src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U13A2);
     str_32  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U14A4);
-    str64  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U15A8);
+    str_64  src: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, U15A8);
 
     ldp_32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
     ldp_64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
 
-    stp_32 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I9A4);
-    stp_64 dst1: MCReg(Usage::Def) dst2: MCReg(Usage::Def) addr: MCRegOffset(Usage::Use, I10A8);
+    stp_32 src1: MCReg(Usage::Use) src2: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, I9A4);
+    stp_64 src1: MCReg(Usage::Use) src2: MCReg(Usage::Use) addr: MCRegOffset(Usage::Use, I10A8);
 
     ret_0   target: MCReg(Usage::Use);
     ret_64  target: MCReg(Usage::Use);

@@ -339,7 +339,7 @@ pub fn load_store_reg(
                         ir.add_before_or_after(
                             env,
                             position,
-                            arm.str64(regs[0], MCRegOffset(ptr, offset as _)),
+                            arm.str_64(regs[0], MCRegOffset(ptr, offset as _)),
                         );
                     }
                 }

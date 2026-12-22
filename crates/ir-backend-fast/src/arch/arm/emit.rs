@@ -50,7 +50,7 @@ impl crate::Emit for Arm {
             | I::strb_32
             | I::strh_32
             | I::str_32
-            | I::str64 => {
+            | I::str_64 => {
                 let is_load = matches!(inst.op(), I::ldrb_32 | I::ldrh_32 | I::ldr_32 | I::ldr_64);
                 let (dst, mem): (Reg, RegOffset) = e.ir.typed_args(&inst);
                 let mut offset = mem.1;
@@ -64,7 +64,7 @@ impl crate::Emit for Arm {
                         offset >>= 2;
                         Size::S4
                     }
-                    I::ldr_64 | I::str64 => {
+                    I::ldr_64 | I::str_64 => {
                         offset >>= 3;
                         Size::S8
                     }
