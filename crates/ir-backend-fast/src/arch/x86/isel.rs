@@ -77,6 +77,7 @@ impl crate::InstructionSelector<X86> for InstructionSelector {
             target,
             state,
             &block_graph,
+            self.x86,
         );
 
         ir::rewrite::rewrite_in_place(

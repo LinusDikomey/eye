@@ -159,6 +159,9 @@ ir::instructions! {
     orr_64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
     > mov_64 _, WZR, _;
 
+    and_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    and_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
     // shift = hw * 16
     movz_32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
     movz_64 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
@@ -184,6 +187,13 @@ ir::instructions! {
     ret_0   target: MCReg(Usage::Use);
     ret_64  target: MCReg(Usage::Use);
     ret1_28 target: MCReg(Usage::Use);
+
+    sbfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    sbfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+
+    ubfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32,
+    > uxtb_32 _, _, 0u32, 7u32;
+    ubfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
 
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     add_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
@@ -217,6 +227,12 @@ ir::instructions! {
 
     madd_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
     > mul_64 _, _, _, XZR;
+
+    sdiv_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    sdiv_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
+    udiv_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    udiv_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
 
     csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32,
     > cset_32 _, WZR, WZR, _;
@@ -264,20 +280,37 @@ impl Arm {
 
 #[allow(unused)]
 pub enum Cond {
+    /// ==
     EQ,
+    /// !=
     NE,
+    /// unsigned >=
     CS,
+    /// unsigned <
     CC,
+    /// negative
     MI,
+    /// positive or zero
     PL,
+    /// overflow
     VS,
+    /// no overflow
     VC,
+    /// unsigned >
     HI,
+    /// unsigned <=
     LS,
+    /// signed >=
     GE,
+    /// signed <
     LT,
+    /// signed >
     GT,
+    /// signed <=
     LE,
+    /// always
     AL,
+    /// also evaluates to always but shouldn't be used
+    #[deprecated = "historically 'never', shouldn't be used anymore"]
     NV,
 }

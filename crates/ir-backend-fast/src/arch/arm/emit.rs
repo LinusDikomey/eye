@@ -37,6 +37,7 @@ impl crate::Emit for Arm {
         let op: u32 = match inst.op() {
             I::orr_32 => orr(e.ir.typed_args(&inst), false),
             I::orr_64 => orr(e.ir.typed_args(&inst), true),
+            I::and_r32 | I::and_r64 => and(inst.op() == I::and_r64, e.ir.typed_args(&inst)),
             I::movz_32 | I::movz_64 => {
                 mov_imm(0b10, e.ir.typed_args(&inst), inst.op() == I::movz_64)
             }
@@ -92,7 +93,11 @@ impl crate::Emit for Arm {
                 )
             }
             I::ret_0 | I::ret_64 | I::ret1_28 => ret(e.ir.typed_args(&inst)),
-
+            I::ubfm_32 | I::ubfm_64 | I::sbfm_32 | I::sbfm_64 => bfm(
+                matches!(inst.op(), I::ubfm_64 | I::sbfm_64),
+                matches!(inst.op(), I::ubfm_32 | I::ubfm_64),
+                e.ir.typed_args(&inst),
+            ),
             I::add_i32 | I::add_i64 => add_sub_imm(
                 inst.op() == I::add_i64,
                 false,
@@ -130,6 +135,11 @@ impl crate::Emit for Arm {
                 add_sub_shifted(inst.op() == I::subs_r64, true, true, e.ir.typed_args(&inst))
             }
             I::madd_32 | I::madd_64 => madd(inst.op() == I::madd_64, e.ir.typed_args(&inst)),
+            I::sdiv_32 | I::sdiv_64 | I::udiv_32 | I::udiv_64 => div(
+                matches!(inst.op(), I::sdiv_64 | I::udiv_64),
+                matches!(inst.op(), I::sdiv_32 | I::sdiv_64),
+                e.ir.typed_args(&inst),
+            ),
             I::csinc_32 | I::csinc_64 => csinc(inst.op() == I::csinc_64, e.ir.typed_args(&inst)),
             I::b | I::bcond => {
                 let (target, cond) = match inst.op() {
@@ -263,6 +273,10 @@ fn orr((rd, rn, rm): (Reg, Reg, Reg), sf: bool) -> u32 {
     logical_shifted_reg(sf, 0b01, false, rm, 0, rn, rd)
 }
 
+fn and(sf: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
+    logical_shifted_reg(sf, 0b00, false, rm, 0, rn, rd)
+}
+
 fn fmov_reg((rd, rn): (Reg, Reg), sf: bool) -> u32 {
     ((sf as u32) << 22)
         | (0b11110 << 24)
@@ -336,6 +350,19 @@ fn ret(rn: Reg) -> u32 {
     }
 }
 
+fn bfm(sf: bool, unsigned: bool, (rd, rn, immr6, imms6): (Reg, Reg, u32, u32)) -> u32 {
+    encode! {
+        31 sf,
+        30 unsigned,
+        29..23 0b0100110,
+        22 sf,
+        21..16 immr6,
+        15..10 imms6,
+        9..5 rn.index(),
+        4..0 rd.index(),
+    }
+}
+
 fn add_sub_imm(
     sf: bool,
     sub: bool,
@@ -406,6 +433,18 @@ fn madd(sf: bool, (rd, rn, rm, ra): (Reg, Reg, Reg, Reg)) -> u32 {
         20..16 rm.index(),
         15 false,
         14..10 ra.index(),
+        9..5 rn.index(),
+        4..0 rd.index(),
+    }
+}
+
+fn div(sf: bool, signed: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
+    encode! {
+        31 sf,
+        30..21 0b0011010110,
+        20..16 rm.index(),
+        15..11 0b00001,
+        10 signed,
         9..5 rn.index(),
         4..0 rd.index(),
     }

@@ -88,6 +88,7 @@ instructions! {
 
     Or  l: Ref r: Ref !pure;
     And l: Ref r: Ref !pure;
+
     Eq  l: Ref r: Ref !pure;
     NE  l: Ref r: Ref !pure;
     LT  l: Ref r: Ref !pure;

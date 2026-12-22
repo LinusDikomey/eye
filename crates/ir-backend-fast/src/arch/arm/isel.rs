@@ -43,14 +43,7 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
             self.mem,
             self.mc,
             self.tuple,
-            |p| {
-                use ir::Primitive as P;
-                match p {
-                    P::I1 | P::I8 | P::U8 | P::I16 | P::U16 | P::I32 | P::U32 => RegClass::GP32,
-                    P::I64 | P::U64 | P::Ptr => RegClass::GP64,
-                    P::F32 | P::F64 | P::I128 | P::U128 => todo!(),
-                }
-            },
+            reg_class_of_primitive,
         );
 
         let args = ir.get_block_args(BlockId::ENTRY);
@@ -66,6 +59,7 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
             target,
             state,
             &block_graph,
+            self.arm,
         );
 
         ir::rewrite::rewrite_in_place(
@@ -77,6 +71,15 @@ impl crate::InstructionSelector<Arm> for InstructionSelector {
             ReverseRewriteOrder::new(&block_graph),
         );
         ir.finish_and_compress(env)
+    }
+}
+
+fn reg_class_of_primitive(p: Primitive) -> RegClass {
+    use Primitive as P;
+    match p {
+        P::I1 | P::I8 | P::U8 | P::I16 | P::U16 | P::I32 | P::U32 => RegClass::GP32,
+        P::I64 | P::U64 | P::Ptr => RegClass::GP64,
+        P::F32 | P::F64 | P::I128 | P::U128 => todo!(),
     }
 }
 
@@ -156,11 +159,59 @@ ir::visitor! {
         // TODO: different integer widths
         arm.madd_32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b), WZR)
     };
-    (%r = arith.LT a b) => {
+    (%r = arith.Div a b) => {
         // TODO: different integer widths
-        ir.add_before(env, r, arm.subs_r32(WZR, ctx.regs.get_one(a), ctx.regs.get_one(b)));
-        arm.csinc_32(ctx.regs.get_one(r), WZR, WZR, Cond::LT as u32)
+        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        let a = use_val(env, ir, types, &ctx.regs, arm, r, a, Ext::Natural);
+        let b = use_val(env, ir, types, &ctx.regs, arm, r, b, Ext::Natural);
+        if p.is_signed_int() {
+            if p.byte_size().get() == 8 {
+                ir.replace(env, r, arm.sdiv_64(ctx.regs.get_one(r), a, b));
+            } else {
+                ir.replace(env, r, arm.sdiv_32(ctx.regs.get_one(r), a, b));
+            }
+        } else if p.is_unsigned_int() {
+            if p.byte_size().get() == 8 {
+                ir.replace(env, r, arm.udiv_64(ctx.regs.get_one(r), a, b));
+            } else {
+                ir.replace(env, r, arm.udiv_32(ctx.regs.get_one(r), a, b));
+            }
+        } else {
+            todo!("float div")
+        }
     };
+
+    (%r = arith.Or a b) => {
+        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        let dst = ctx.regs.get_one(r);
+        let a = ctx.regs.get_one(a);
+        let b = ctx.regs.get_one(b);
+        if p.byte_size().get() == 8 {
+            ir.replace(env, r, arm.orr_64(dst, a, b));
+        } else {
+            ir.replace(env, r, arm.orr_32(dst, a, b));
+        }
+    };
+
+    (%r = arith.And a b) => {
+        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        let dst = ctx.regs.get_one(r);
+        let a = ctx.regs.get_one(a);
+        let b = ctx.regs.get_one(b);
+        if p.byte_size().get() == 8 {
+            ir.replace(env, r, arm.and_r64(dst, a, b));
+        } else {
+            ir.replace(env, r, arm.and_r32(dst, a, b));
+        }
+    };
+
+    (%r = arith.Eq a b) => ctx.cond(env, ir, types, r, a, b, Cond::EQ, Cond::EQ);
+    (%r = arith.NE a b) => ctx.cond(env, ir, types, r, a, b, Cond::NE, Cond::NE);
+    (%r = arith.LT a b) => ctx.cond(env, ir, types, r, a, b, Cond::LT, Cond::CC);
+    (%r = arith.GT a b) => ctx.cond(env, ir, types, r, a, b, Cond::GT, Cond::HI);
+    (%r = arith.LE a b) => ctx.cond(env, ir, types, r, a, b, Cond::LE, Cond::LS);
+    (%r = arith.GE a b) => ctx.cond(env, ir, types, r, a, b, Cond::GE, Cond::CS);
+
     (%r = mem.Load ptr) => {
         ctx.load_store(ir, env, types, Insert::Before(r), true, arm, r, ptr);
         Rewrite::Rename(Ref::UNIT)
@@ -212,6 +263,61 @@ ir::visitor! {
     };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ext {
+    Any,
+    /// sign-extend or zero-extend according to the type
+    Natural,
+    /// always zero-extend
+    Zero,
+}
+
+/// Converts the value into a register with the requested extension applied. Assumes a Primitive
+/// Ref type (128-bit integers currently not supported)
+fn use_val(
+    env: &Environment,
+    ir: &mut IrModify,
+    types: &Types,
+    regs: &Slots<MCReg>,
+    arm: ModuleOf<Arm>,
+    before: Ref,
+    value: Ref,
+    ext: Ext,
+) -> MCReg {
+    let ir::Type::Primitive(p) = types[ir.get_ref_ty(value)] else {
+        unreachable!("non-primitive used in primitive operation")
+    };
+    let p = Primitive::try_from(p).unwrap();
+    if matches!(p, Primitive::I128 | Primitive::U128) {
+        todo!("handle large ints")
+    }
+    let reg = regs.get_one(value);
+    if ext == Ext::Any || p.byte_size().get() >= 4 {
+        return reg;
+    }
+    let class = reg_class_of_primitive(p);
+    let (immr, imms) = match p {
+        // TODO: decide on exact semantics of I1 in arithmetic, this may be wrong
+        Primitive::I1 | Primitive::I8 | Primitive::U8 => {
+            // uxtb/sxtb
+            (0, 7)
+        }
+        Primitive::I16 | Primitive::U16 => {
+            // uxth/sxth
+            (0, 15)
+        }
+        _ => unreachable!(),
+    };
+    let sign_extend = ext == Ext::Natural && p.is_signed_int();
+    let dst = ir.new_reg::<Reg>(class);
+    if sign_extend {
+        ir.add_before(env, before, arm.sbfm_32(dst, reg, immr, imms));
+    } else {
+        ir.add_before(env, before, arm.ubfm_32(dst, reg, immr, imms));
+    }
+    dst
+}
+
 impl<'a> IselCtx<'a, Arm> {
     fn load_store(
         &mut self,
@@ -235,6 +341,37 @@ impl<'a> IselCtx<'a, Arm> {
             self.regs.get_one(ptr)
         };
         load_store_reg(ir, env, types, position, load, &self.regs, arm, value, ptr);
+    }
+
+    fn cond(
+        &self,
+        env: &Environment,
+        ir: &mut IrModify,
+        types: &Types,
+        r: Ref,
+        a: Ref,
+        b: Ref,
+        signed_cond: Cond,
+        unsigned_cond: Cond,
+    ) {
+        let arm = self.asm;
+        let a = use_val(env, ir, types, &self.regs, arm, r, a, Ext::Natural);
+        let b = use_val(env, ir, types, &self.regs, arm, r, b, Ext::Natural);
+        ir.add_before(env, r, arm.subs_r32(WZR, a, b));
+        let cond = if types[ir.get_ref_ty(r)]
+            .primitive::<Primitive>()
+            .unwrap()
+            .is_signed_int()
+        {
+            signed_cond
+        } else {
+            unsigned_cond
+        };
+        ir.replace(
+            env,
+            r,
+            arm.csinc_32(self.regs.get_one(r), WZR, WZR, cond as u32),
+        )
     }
 }
 

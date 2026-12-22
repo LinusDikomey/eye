@@ -183,6 +183,7 @@ pub struct IselCtx<'a, I: McInst> {
     use_counts: UseCounts,
     pub state: &'a mut BackendState,
     next_blocks: Box<[Option<BlockId>]>,
+    pub asm: ModuleOf<I>,
 }
 impl<'a, I: McInst> IselCtx<'a, I> {
     pub fn new(
@@ -195,6 +196,7 @@ impl<'a, I: McInst> IselCtx<'a, I> {
         target: &'a target::Target,
         state: &'a mut BackendState,
         block_graph: &BlockGraph<FunctionIr>,
+        asm: ModuleOf<I>,
     ) -> Self {
         let use_counts = UseCounts::compute(ir, env);
         let mut next_blocks: Box<[Option<BlockId>]> = vec![None; ir.block_ids().len()].into();
@@ -213,6 +215,7 @@ impl<'a, I: McInst> IselCtx<'a, I> {
             target,
             state,
             next_blocks,
+            asm,
         }
     }
 

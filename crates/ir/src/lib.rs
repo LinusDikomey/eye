@@ -752,6 +752,13 @@ impl Type {
             }),
         }
     }
+
+    pub fn primitive<P: TryFrom<PrimitiveId>>(&self) -> Option<P> {
+        let Self::Primitive(p) = *self else {
+            return None;
+        };
+        p.try_into().ok()
+    }
 }
 impl<T> PartialEq<T> for Type
 where
