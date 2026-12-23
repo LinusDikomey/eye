@@ -246,7 +246,7 @@ ir::visitor! {
             Size::S128 => todo!("128 bit ints"),
         }
     };
-    (%r = arith.Float (float _f)) => todo!("floats") as ();
+    (%r = arith.Float (float _f)) => todo!("floats");
     (%r = arith.Neg x) => {
         let size = int_size_of_ref(r, ir, types);
         if size == Size::S128 {
@@ -377,9 +377,9 @@ ir::visitor! {
             [X86::shl_r64, X86::shl_ri64],
         ).rr_rhs_in(Reg::cl));
     };
-    (%r = arith.Shr a b) => todo!("shr") as ();
-    (%r = arith.Rol a b) => todo!("rol") as ();
-    (%r = arith.Ror a b) => todo!("ror") as ();
+    (%r = arith.Shr a b) => todo!("shr");
+    (%r = arith.Rol a b) => todo!("rol");
+    (%r = arith.Ror a b) => todo!("ror");
     (%r = arith.CastInt x) => {
         // TODO: support large ints
         let src = ctx.regs.get_one(x);
@@ -407,9 +407,9 @@ ir::visitor! {
             _ => unreachable!(),
         }
     };
-    (%r = arith.CastFloat x) => todo!("CastFloat") as ();
-    (%r = arith.CastIntToFloat x) => todo!("CastIntToFloat") as ();
-    (%r = arith.CastFloatToInt x) => todo!("CastFloatToInt") as ();
+    (%r = arith.CastFloat x) => todo!("CastFloat");
+    (%r = arith.CastIntToFloat x) => todo!("CastIntToFloat");
+    (%r = arith.CastFloatToInt x) => todo!("CastFloatToInt");
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
         create_args_copy(ctx, env, r, x86, ir, types, b, &b_args);
@@ -480,9 +480,7 @@ ir::visitor! {
         let out = ctx.regs.get_one(r);
         x86.lea_rm64(out, MCRegOffset(StackSlot::new(slot as u32).into(), 0), NOREG, 1)
     };
-    (%r = mem.Decl (type ty)) => {
-        unreachable!() as ()
-    };
+    (%r = mem.Decl (type ty)) => unreachable!();
     (%r = mem.Store dst (%load = mem.Load src))
         if ctx.single_use(load) && can_fold_memory_op(ir, env, load, (block, r)) =>
     {

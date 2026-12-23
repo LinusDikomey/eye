@@ -759,6 +759,10 @@ impl Type {
         };
         p.try_into().ok()
     }
+
+    pub fn is_primitive(&self) -> bool {
+        matches!(self, Self::Primitive(_))
+    }
 }
 impl<T> PartialEq<T> for Type
 where
@@ -1937,7 +1941,7 @@ macro_rules! instructions {
             )*
             $(!$attr: ident $(= $attr_value: expr)?),*
             $(=> $return: ident)?
-            $(, > $alias_name: ident $($alias_arg: tt),*)*
+            $(; > $alias_name: ident $($alias_arg: tt),*)*
             ;
         )*
     ) => {
@@ -2004,7 +2008,7 @@ macro_rules! instructions {
                                                 $crate::__alias_arg!($alias_arg),
                                             )*
                                         ]),
-                                    }
+                                    },
                                 )*
                             ]))
                         },

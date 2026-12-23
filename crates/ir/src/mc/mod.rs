@@ -24,6 +24,8 @@ use crate::Ref;
 use crate::StackSlot;
 use crate::TypeId;
 use crate::modify::IrModify;
+use std::fmt;
+use std::fmt::Display;
 use std::hash::Hash;
 use std::ops::{BitAnd, BitOr, Not};
 
@@ -33,13 +35,14 @@ pub trait McInst: Inst {
     fn implicit_use(&self, abi: &'static dyn Abi<Self>) -> <Self::Reg as Register>::RegisterBits;
 }
 
-pub trait Register: 'static + Copy + Eq + Hash {
+pub trait Register: 'static + Copy + Eq + Hash + fmt::Debug {
     const DEFAULT: Self;
     type RegisterBits: Copy
         + BitAnd<Output = Self::RegisterBits>
         + Not<Output = Self::RegisterBits>
         + BitOr<Output = Self::RegisterBits>
-        + Eq;
+        + Eq
+        + Display;
     type Class: Copy + Eq + Into<u8> + TryFrom<u8>;
     const NO_BITS: Self::RegisterBits;
     const ALL_BITS: Self::RegisterBits;

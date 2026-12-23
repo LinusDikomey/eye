@@ -8,7 +8,7 @@ use ir::{
     slots::Slots,
 };
 
-use crate::arch::arm::isa::{Arm, Reg, RegBits, SP, TMP_REGISTER};
+use crate::arch::arm::isa::{Arm, Reg, RegBits, RegClass, SP, TMP_REGISTER};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ArmAbi {
@@ -88,6 +88,7 @@ impl Abi<Arm> for ArmAbi {
                 alloc.alloc(location, layout)
             };
             insert_regs(
+                *self,
                 ir,
                 env,
                 mc,
@@ -97,6 +98,7 @@ impl Abi<Arm> for ArmAbi {
                 Insert::Before(call_inst),
                 arg,
                 storage,
+                is_vararg,
             );
         }
         state.require_call_space(alloc.nsaa.into());
@@ -135,6 +137,7 @@ impl Abi<Arm> for ArmAbi {
         let mut alloc = ParamAllocator::new(*self);
         let storage = alloc.alloc(location, layout);
         insert_regs(
+            *self,
             ir,
             env,
             mc,
@@ -144,6 +147,7 @@ impl Abi<Arm> for ArmAbi {
             Insert::Before(r),
             value,
             storage,
+            false,
         );
         ir.replace(env, r, arm.ret_0(MCReg::from_phys(Reg::x30)));
     }
@@ -414,6 +418,7 @@ fn extract(
 }
 
 fn insert_regs(
+    target: ArmAbi,
     ir: &mut IrModify,
     env: &Environment,
     mc: ModuleOf<Mc>,
@@ -423,43 +428,119 @@ fn insert_regs(
     position: Insert,
     value: Ref,
     storage: Storage,
+    vararg: bool,
 ) {
     if value == Ref::UNIT {
         return;
     }
     let mut first_inserted_a = true;
     let mut first_inserted_b = true;
+    let value_ty = types[ir.get_ref_ty(value)];
+    // small primitives need to be extended to 32 bits on darwin
+    let needs_extension = target == ArmAbi::Darwin64 && value_ty.is_primitive();
     regs.visit_primitive_slots::<Infallible, _>(
         value,
-        types[ir.get_ref_ty(value)],
+        value_ty,
         types,
         env.primitives(),
         |regs, p, offset| {
             match regs {
                 [] => {}
                 &[src] => match storage {
-                    Storage::Registers([dst_a, dst_b]) => {
-                        let first;
-                        let (dst, reg_offset) = if offset >= 8 {
-                            first = first_inserted_b;
-                            first_inserted_b = false;
-                            (dst_b, (offset - 8) as u8)
-                        } else {
-                            first = first_inserted_a;
-                            first_inserted_a = false;
-                            (dst_a, offset as u8)
-                        };
-                        insert(ir, env, mc, arm, position, dst, src, reg_offset, first)
-                    }
+                    Storage::Registers([dst_a, dst_b]) => match p {
+                        Primitive::I1 | Primitive::U8 if needs_extension => {
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.ubfm_32(MCReg::from_phys(dst_a), src, 0, 7),
+                            );
+                        }
+                        Primitive::I8 if needs_extension => {
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.sbfm_32(MCReg::from_phys(dst_a), src, 0, 7),
+                            );
+                        }
+                        Primitive::U16 if needs_extension => {
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.ubfm_32(MCReg::from_phys(dst_a), src, 0, 15),
+                            );
+                        }
+                        Primitive::I16 if needs_extension => {
+                            ir.add_before_or_after(
+                                env,
+                                position,
+                                arm.sbfm_32(MCReg::from_phys(dst_a), src, 0, 15),
+                            );
+                        }
+                        _ => {
+                            let first;
+                            let (dst, reg_offset) = if offset >= 8 {
+                                first = first_inserted_b;
+                                first_inserted_b = false;
+                                (dst_b, (offset - 8) as u8)
+                            } else {
+                                first = first_inserted_a;
+                                first_inserted_a = false;
+                                (dst_a, offset as u8)
+                            };
+                            insert(ir, env, mc, arm, position, dst, src, reg_offset, first)
+                        }
+                    },
                     Storage::Stack(stack_offset) => {
                         let offset =
                             i32::try_from(stack_offset + u32::try_from(offset).unwrap()).unwrap();
                         match p.byte_size().get() {
+                            1 if needs_extension && vararg => {
+                                let tmp = ir.new_reg::<Reg>(RegClass::GP32);
+                                if p.is_signed_int() {
+                                    ir.add_before_or_after(
+                                        env,
+                                        position,
+                                        arm.sbfm_32(tmp, src, 0, 7),
+                                    );
+                                } else {
+                                    ir.add_before_or_after(
+                                        env,
+                                        position,
+                                        arm.ubfm_32(tmp, src, 0, 7),
+                                    );
+                                }
+                                ir.add_before_or_after(
+                                    env,
+                                    position,
+                                    arm.str_32(tmp, ir::MCRegOffset(SP, offset)),
+                                )
+                            }
                             1 => ir.add_before_or_after(
                                 env,
                                 position,
                                 arm.strb_32(src, ir::MCRegOffset(SP, offset)),
                             ),
+                            2 if needs_extension && vararg => {
+                                let tmp = ir.new_reg::<Reg>(RegClass::GP32);
+                                if p.is_signed_int() {
+                                    ir.add_before_or_after(
+                                        env,
+                                        position,
+                                        arm.sbfm_32(tmp, src, 0, 15),
+                                    );
+                                } else {
+                                    ir.add_before_or_after(
+                                        env,
+                                        position,
+                                        arm.ubfm_32(tmp, src, 0, 15),
+                                    );
+                                }
+                                ir.add_before_or_after(
+                                    env,
+                                    position,
+                                    arm.str_32(tmp, ir::MCRegOffset(SP, offset)),
+                                )
+                            }
                             2 => ir.add_before_or_after(
                                 env,
                                 position,

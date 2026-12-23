@@ -1,4 +1,4 @@
-use std::ops;
+use std::{fmt, ops};
 
 use ir::{
     Imm, Usage,
@@ -124,6 +124,11 @@ impl Reg {
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RegBits(u32);
+impl fmt::Display for RegBits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 impl ops::Not for RegBits {
     type Output = Self;
 

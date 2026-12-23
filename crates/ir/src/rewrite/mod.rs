@@ -121,6 +121,16 @@ impl IntoVisit<Rewrite> for () {
         None
     }
 }
+impl IntoVisit<Rewrite> for ! {
+    fn into_visit(
+        self,
+        _ir: &mut IrModify,
+        _env: &Environment,
+        _block: BlockId,
+    ) -> Option<Rewrite> {
+        match self {}
+    }
+}
 
 pub trait RewriteCtx {
     fn begin_block(

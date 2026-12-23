@@ -158,9 +158,15 @@ fn analyze_inst_liveness<I: McInst>(
                             r.set_dead();
                         }
                         live.set(i as usize, false);
-                    } else if !r.phys::<I::Reg>().unwrap().get_bit(live_precolored) {
-                        r.phys::<I::Reg>().unwrap().set_bit(live_precolored, false);
-                        r.set_dead();
+                    } else {
+                        let p = r.phys::<I::Reg>().unwrap();
+                        if !p.get_bit(live_precolored) {
+                            p.set_bit(live_precolored, false);
+                            r.set_dead();
+                        }
+                        live.visit_set_bits(|vreg| {
+                            p.set_bit(&mut intersecting_precolored[vreg], true);
+                        });
                     }
                 }
                 // from
@@ -173,6 +179,11 @@ fn analyze_inst_liveness<I: McInst>(
                     {
                         live.set(i as usize, true);
                         r.set_dead();
+                    } else {
+                        let p = r.phys::<I::Reg>().unwrap();
+                        live.visit_set_bits(|vreg| {
+                            p.set_bit(&mut intersecting_precolored[vreg], true);
+                        });
                     }
                 }
                 return;

@@ -24,7 +24,7 @@ impl crate::Emit for Arm {
             text.extend(fmov_reg((to, from), sf).to_le_bytes());
         } else {
             let zr = if sf { Reg::xzr } else { Reg::wzr };
-            text.extend(orr((to, zr, from), sf).to_le_bytes());
+            text.extend(orr(sf, (to, zr, from)).to_le_bytes());
         }
     }
 
@@ -34,16 +34,18 @@ impl crate::Emit for Arm {
 
     fn emit(e: &mut Emitter, inst: ir::TypedInstruction<Self>) {
         use Arm as I;
-        let op: u32 = match inst.op() {
-            I::orr_32 => orr(e.ir.typed_args(&inst), false),
-            I::orr_64 => orr(e.ir.typed_args(&inst), true),
-            I::and_r32 | I::and_r64 => and(inst.op() == I::and_r64, e.ir.typed_args(&inst)),
-            I::movz_32 | I::movz_64 => {
-                mov_imm(0b10, e.ir.typed_args(&inst), inst.op() == I::movz_64)
+        let op = inst.op();
+        let op: u32 = match op {
+            I::and_r32 | I::and_r64 => {
+                logical_shifted_reg(op == I::and_r64, 0b00, false, 0, e.ir.typed_args(&inst))
             }
-            I::movk_32 | I::movk_64 => {
-                mov_imm(0b11, e.ir.typed_args(&inst), inst.op() == I::movk_64)
+            I::and_i32 | I::and_i64 => logical_imm(op == I::and_i64, 0b00, e.ir.typed_args(&inst)),
+            I::orr_32 | I::orr_64 => orr(op == I::orr_64, e.ir.typed_args(&inst)),
+            I::eor_r32 | I::eor_r64 => {
+                logical_shifted_reg(op == I::eor_r64, 0b10, false, 0, e.ir.typed_args(&inst))
             }
+            I::movz_32 | I::movz_64 => mov_imm(0b10, e.ir.typed_args(&inst), op == I::movz_64),
+            I::movk_32 | I::movk_64 => mov_imm(0b11, e.ir.typed_args(&inst), op == I::movk_64),
             I::ldrb_32
             | I::ldrh_32
             | I::ldr_32
@@ -52,10 +54,10 @@ impl crate::Emit for Arm {
             | I::strh_32
             | I::str_32
             | I::str_64 => {
-                let is_load = matches!(inst.op(), I::ldrb_32 | I::ldrh_32 | I::ldr_32 | I::ldr_64);
+                let is_load = matches!(op, I::ldrb_32 | I::ldrh_32 | I::ldr_32 | I::ldr_64);
                 let (dst, mem): (Reg, RegOffset) = e.ir.typed_args(&inst);
                 let mut offset = mem.1;
-                let size = match inst.op() {
+                let size = match op {
                     I::ldrb_32 | I::strb_32 => Size::S1,
                     I::ldrh_32 | I::strh_32 => {
                         offset >>= 1;
@@ -77,10 +79,10 @@ impl crate::Emit for Arm {
                 load_store_unsigned_imm(is_load, size, offset as u16, mem.0, dst)
             }
             I::ldp_32 | I::ldp_64 | I::stp_32 | I::stp_64 => {
-                let is_load = matches!(inst.op(), I::ldp_32 | I::ldp_64);
+                let is_load = matches!(op, I::ldp_32 | I::ldp_64);
                 let (dst1, dst2, mem): (Reg, Reg, RegOffset) = e.ir.typed_args(&inst);
                 load_store_pair_signed_imm(
-                    if matches!(inst.op(), I::ldp_64 | I::stp_64) {
+                    if matches!(op, I::ldp_64 | I::stp_64) {
                         0b10
                     } else {
                         0b00
@@ -93,61 +95,48 @@ impl crate::Emit for Arm {
                 )
             }
             I::ret_0 | I::ret_64 | I::ret1_28 => ret(e.ir.typed_args(&inst)),
-            I::ubfm_32 | I::ubfm_64 | I::sbfm_32 | I::sbfm_64 => bfm(
-                matches!(inst.op(), I::ubfm_64 | I::sbfm_64),
-                matches!(inst.op(), I::ubfm_32 | I::ubfm_64),
-                e.ir.typed_args(&inst),
-            ),
+            I::sbfm_32 | I::sbfm_64 => bfm(op == I::sbfm_64, 0b00, e.ir.typed_args(&inst)),
+            I::bfm_32 | I::bfm_64 => bfm(op == I::bfm_64, 0b01, e.ir.typed_args(&inst)),
+            I::ubfm_32 | I::ubfm_64 => bfm(op == I::ubfm_64, 0b10, e.ir.typed_args(&inst)),
             I::add_i32 | I::add_i64 => add_sub_imm(
-                inst.op() == I::add_i64,
+                op == I::add_i64,
                 false,
                 false,
                 false,
                 e.ir.typed_args(&inst),
             ),
-            I::add_r32 | I::add_r64 => add_sub_shifted(
-                inst.op() == I::add_r64,
-                false,
-                false,
-                e.ir.typed_args(&inst),
-            ),
-            I::sub_i32 | I::sub_i64 => add_sub_imm(
-                inst.op() == I::sub_i64,
-                true,
-                false,
-                false,
-                e.ir.typed_args(&inst),
-            ),
+            I::add_r32 | I::add_r64 => {
+                add_sub_shifted(op == I::add_r64, false, false, e.ir.typed_args(&inst))
+            }
+            I::sub_i32 | I::sub_i64 => {
+                add_sub_imm(op == I::sub_i64, true, false, false, e.ir.typed_args(&inst))
+            }
             I::sub_r32 | I::sub_r64 => {
-                add_sub_shifted(inst.op() == I::sub_r64, true, false, e.ir.typed_args(&inst))
+                add_sub_shifted(op == I::sub_r64, true, false, e.ir.typed_args(&inst))
             }
             I::sub_e32 | I::sub_e64 => {
-                add_sub_extended(inst.op() == I::sub_e64, true, false, e.ir.typed_args(&inst))
+                add_sub_extended(op == I::sub_e64, true, false, e.ir.typed_args(&inst))
             }
-            I::subs_i32 | I::subs_i64 => add_sub_imm(
-                inst.op() == I::subs_i64,
-                true,
-                true,
-                false,
-                e.ir.typed_args(&inst),
-            ),
+            I::subs_i32 | I::subs_i64 => {
+                add_sub_imm(op == I::subs_i64, true, true, false, e.ir.typed_args(&inst))
+            }
             I::subs_r32 | I::subs_r64 => {
-                add_sub_shifted(inst.op() == I::subs_r64, true, true, e.ir.typed_args(&inst))
+                add_sub_shifted(op == I::subs_r64, true, true, e.ir.typed_args(&inst))
             }
-            I::madd_32 | I::madd_64 => {
-                madd_sub(inst.op() == I::madd_64, false, e.ir.typed_args(&inst))
-            }
-            I::msub_32 | I::msub_64 => {
-                madd_sub(inst.op() == I::msub_64, true, e.ir.typed_args(&inst))
-            }
+            I::madd_32 | I::madd_64 => madd_sub(op == I::madd_64, false, e.ir.typed_args(&inst)),
+            I::msub_32 | I::msub_64 => madd_sub(op == I::msub_64, true, e.ir.typed_args(&inst)),
             I::sdiv_32 | I::sdiv_64 | I::udiv_32 | I::udiv_64 => div(
-                matches!(inst.op(), I::sdiv_64 | I::udiv_64),
-                matches!(inst.op(), I::sdiv_32 | I::sdiv_64),
+                matches!(op, I::sdiv_64 | I::udiv_64),
+                matches!(op, I::sdiv_32 | I::sdiv_64),
                 e.ir.typed_args(&inst),
             ),
-            I::csinc_32 | I::csinc_64 => csinc(inst.op() == I::csinc_64, e.ir.typed_args(&inst)),
+            I::lsl_r32 | I::lsl_r64 => shift(op == I::lsl_r64, 0b00, e.ir.typed_args(&inst)),
+            I::lsr_r32 | I::lsr_r64 => shift(op == I::lsr_r64, 0b01, e.ir.typed_args(&inst)),
+            I::asr_r32 | I::asr_r64 => shift(op == I::asr_r64, 0b10, e.ir.typed_args(&inst)),
+            I::ror_r32 | I::ror_r64 => shift(op == I::ror_r64, 0b11, e.ir.typed_args(&inst)),
+            I::csinc_32 | I::csinc_64 => csinc(op == I::csinc_64, e.ir.typed_args(&inst)),
             I::b | I::bcond => {
-                let (target, cond) = match inst.op() {
+                let (target, cond) = match op {
                     I::b => (e.ir.typed_args(&inst), None),
                     I::bcond => {
                         let (target, cond): (BlockId, u32) = e.ir.typed_args(&inst);
@@ -274,12 +263,8 @@ fn branch_cond(offset: i32, cond: u8) -> u32 {
     }
 }
 
-fn orr((rd, rn, rm): (Reg, Reg, Reg), sf: bool) -> u32 {
-    logical_shifted_reg(sf, 0b01, false, rm, 0, rn, rd)
-}
-
-fn and(sf: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
-    logical_shifted_reg(sf, 0b00, false, rm, 0, rn, rd)
+fn orr(sf: bool, args: (Reg, Reg, Reg)) -> u32 {
+    logical_shifted_reg(sf, 0b01, false, 0, args)
 }
 
 fn fmov_reg((rd, rn): (Reg, Reg), sf: bool) -> u32 {
@@ -290,7 +275,7 @@ fn fmov_reg((rd, rn): (Reg, Reg), sf: bool) -> u32 {
         | rd.index() as u32
 }
 
-fn logical_shifted_reg(sf: bool, opc: u8, n: bool, rm: Reg, imm6: u8, rn: Reg, rd: Reg) -> u32 {
+fn logical_shifted_reg(sf: bool, opc: u8, n: bool, imm6: u8, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
     encode! {
         31     sf,
         30..29 opc,
@@ -301,6 +286,19 @@ fn logical_shifted_reg(sf: bool, opc: u8, n: bool, rm: Reg, imm6: u8, rn: Reg, r
         15..10 imm6,
          9.. 5 rn.index(),
          4.. 0 rd.index(),
+    }
+}
+
+fn logical_imm(sf: bool, op: u8, (rd, rn, immr6, imms6): (Reg, Reg, Int32, Int32)) -> u32 {
+    encode! {
+        31 sf,
+        30..29 op,
+        28..23 0b100100,
+        22 sf, // N, currently fixed to sf
+        21..16 immr6,
+        15..10 imms6,
+        9..5 rn.index(),
+        4..0 rd.index(),
     }
 }
 
@@ -342,7 +340,7 @@ fn mov_imm(opc: u8, (rd, hw, imm16): (Reg, Int32, Int32), sf: bool) -> u32 {
         30..29 opc,
         28..23 0b100101,
         22..21 hw,
-        20..5  imm16,
+        20..5  Imm::new(16, true, 1).encode(imm16 as i32).unwrap(),
          4..0  rd.index(),
     }
 }
@@ -355,11 +353,11 @@ fn ret(rn: Reg) -> u32 {
     }
 }
 
-fn bfm(sf: bool, unsigned: bool, (rd, rn, immr6, imms6): (Reg, Reg, u32, u32)) -> u32 {
+fn bfm(sf: bool, op: u32, (rd, rn, immr6, imms6): (Reg, Reg, u32, u32)) -> u32 {
     encode! {
         31 sf,
-        30 unsigned,
-        29..23 0b0100110,
+        30..29 op,
+        28..23 0b100110,
         22 sf,
         21..16 immr6,
         15..10 imms6,
@@ -450,6 +448,18 @@ fn div(sf: bool, signed: bool, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
         20..16 rm.index(),
         15..11 0b00001,
         10 signed,
+        9..5 rn.index(),
+        4..0 rd.index(),
+    }
+}
+
+fn shift(sf: bool, op2: u32, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
+    encode! {
+        31 sf,
+        30..21 0b0011010110,
+        20..16 rm.index(),
+        15..12 0b0010,
+        11..10 op2,
         9..5 rn.index(),
         4..0 rd.index(),
     }

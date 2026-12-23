@@ -1,4 +1,4 @@
-use std::ops;
+use std::{fmt, ops};
 
 use ir::{
     Imm, MCReg, Usage,
@@ -97,6 +97,11 @@ pub const SP: MCReg = MCReg::from_inner(Reg::sp as u32);
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RegBits(u64);
+impl fmt::Display for RegBits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 impl ops::Not for RegBits {
     type Output = Self;
 
@@ -154,17 +159,28 @@ ir::instructions! {
 
     !all_return unit
 
-    orr_32 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    orr_32 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
     > mov_32 _, WZR, _;
-    orr_64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    orr_64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
     > mov_64 _, WZR, _;
 
     and_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
     and_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
 
+    /// imms + 1 ones, rotated right by immr or repeated values for imms > 31
+    and_i32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    /// imms + 1 ones, rotated right by immr or repeated values for imms > 63
+    /// (currently not possible since N=1 is fixed for now)
+    and_i64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+
+    eor_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    eor_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
     // shift = hw * 16
     movz_32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
+    > mov_32 _, 0u32, _; // TODO: alias should also apply when both hw and imm16 are nonzero
     movz_64 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
+    > mov_32 _, 0u32, _; // TODO: alias should also apply when both hw and imm16 are nonzero
     movk_32 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
     movk_64 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
 
@@ -188,11 +204,18 @@ ir::instructions! {
     ret_64  target: MCReg(Usage::Use);
     ret1_28 target: MCReg(Usage::Use);
 
+    // TODO: alias for the various bfm instructions
     sbfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    > sxtb_32 _, _, 0u32, 7u32;
+    > sxth_32 _, _, 0u32, 15u32;
     sbfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
 
-    ubfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32,
+    bfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    bfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+
+    ubfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
     > uxtb_32 _, _, 0u32, 7u32;
+    > uxth_32 _, _, 0u32, 15u32;
     ubfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
 
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
@@ -204,28 +227,28 @@ ir::instructions! {
     sub_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     sub_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
-    sub_r32 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use),
+    sub_r32 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
     > neg_r32 _, WZR, _;
-    sub_r64 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use),
-    > neg_r64 _, WZR, _;
+    sub_r64 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
+    > neg_r64 _, XZR, _;
 
     sub_e32 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
     sub_e64 rd: MCReg(Usage::Def) rm: MCReg(Usage::Use) rn: MCReg(Usage::Use);
 
-    subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
+    subs_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     > cmp_i32 WZR, _, _;
-    subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32,
+    subs_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     > cmp_i64 XZR, _, _;
 
-    subs_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    subs_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
     > cmp_r32  WZR, _, _;
-    subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use),
+    subs_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
     > cmp_r64  XZR, _, _;
 
-    madd_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
+    madd_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use);
     > mul_32 _, _, _, WZR;
 
-    madd_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
+    madd_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use);
     > mul_64 _, _, _, XZR;
 
     // FIXME: correct names
@@ -238,9 +261,22 @@ ir::instructions! {
     udiv_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
     udiv_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
 
-    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32,
+    /// technically called lslv/lsrv but the lsl/lsr aliases always apply
+    lsl_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    lsl_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
+    lsr_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    lsr_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
+    asr_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    asr_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
+    ror_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    ror_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+
+    csinc_32 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32;
     > cset_32 _, WZR, WZR, _;
-    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32,
+    csinc_64 dst: MCReg(Usage::Def) n: MCReg(Usage::Use) m: MCReg(Usage::Use) cond: Int32;
     > cset_64 _, XZR, XZR, _;
 
     b block: BlockId;

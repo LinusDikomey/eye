@@ -153,19 +153,19 @@ ir::visitor! {
     };
     (%r = arith.Add a b) => ctx.arith(
         env, ir, types, r, a, b,
-        Ext::Natural,
+        Ext::Any,
         |r, a, b| arm.add_r32(r, a, b),
         |r, a, b| arm.add_r64(r, a, b),
     );
     (%r = arith.Sub a b) => ctx.arith(
         env, ir, types, r, a, b,
-        Ext::Natural,
+        Ext::Any,
         |r, a, b| arm.sub_r32(r, a, b),
         |r, a, b| arm.sub_r64(r, a, b),
     );
     (%r = arith.Mul a b) => ctx.arith(
         env, ir, types, r, a, b,
-        Ext::Natural,
+        Ext::Any,
         |r, a, b| arm.madd_32(r, a, b, WZR),
         |r, a, b| arm.madd_64(r, a, b, XZR),
     );
@@ -191,12 +191,12 @@ ir::visitor! {
     };
 
     (%r = arith.Or a b) => ctx.arith(
-        env, ir, types, r, a, b, Ext::Natural,
+        env, ir, types, r, a, b, Ext::Any,
         |r, a, b| arm.orr_32(r, a, b),
         |r, a, b| arm.orr_64(r, a, b),
     );
     (%r = arith.And a b) => ctx.arith(
-        env, ir, types, r, a, b, Ext::Natural,
+        env, ir, types, r, a, b, Ext::Any,
         |r, a, b| arm.and_r32(r, a, b),
         |r, a, b| arm.and_r64(r, a, b),
     );
@@ -208,6 +208,42 @@ ir::visitor! {
     (%r = arith.LE a b) => ctx.cond(env, ir, types, r, a, b, Cond::LE, Cond::LS);
     (%r = arith.GE a b) => ctx.cond(env, ir, types, r, a, b, Cond::GE, Cond::CS);
 
+    (%r = arith.Xor a b) => ctx.arith(
+        env, ir, types, r, a, b, Ext::Any,
+        |r, a, b| arm.eor_r32(r, a, b),
+        |r, a, b| arm.eor_r64(r, a, b),
+    );
+    (%r = arith.Shl a b) => ctx.arith(
+        env, ir, types, r, a, b, Ext::Any,
+        |r, a, b| arm.lsl_r32(r, a, b),
+        |r, a, b| arm.lsl_r64(r, a, b),
+    );
+    (%r = arith.Shr a b) => {
+        if types[ir.get_ref_ty(r)].primitive::<Primitive>().unwrap().is_signed_int() {
+            ctx.arith(
+                env, ir, types, r, a, b, Ext::Natural,
+                |r, a, b| arm.asr_r32(r, a, b),
+                |r, a, b| arm.asr_r64(r, a, b),
+            );
+        } else {
+            ctx.arith(
+                env, ir, types, r, a, b, Ext::Natural,
+                |r, a, b| arm.lsr_r32(r, a, b),
+                |r, a, b| arm.lsr_r64(r, a, b),
+            );
+        }
+    };
+    (%r = arith.Rol a b) => ctx.rotate(env, ir, types, true, r, a, b);
+    (%r = arith.Ror a b) => ctx.rotate(env, ir, types, false, r, a, b);
+
+    (%r = arith.CastInt a) => todo!("int casts");
+    (%r = arith.CastFloat a) => todo!("floats");
+    (%r = arith.CastIntToFloat a) => todo!("floats");
+    (%r = arith.CastFloatToInt a) => todo!("floats");
+
+    (%r = tuple.MemberValue _ _) => Rewrite::Rename(Ref::UNIT);
+    (%r = tuple.InsertMember _ _ _) => Rewrite::Rename(Ref::UNIT);
+
     (%r = mem.Load ptr) => {
         ctx.load_store(ir, env, types, Insert::Before(r), true, arm, r, ptr);
         Rewrite::Rename(Ref::UNIT)
@@ -218,8 +254,6 @@ ir::visitor! {
 
     };
     (%r = mem.Global (global id)) => arm.global_addr(ctx.regs.get_one(r), id);
-    (%r = tuple.MemberValue _ _) => Rewrite::Rename(Ref::UNIT);
-    (%r = tuple.InsertMember _ _ _) => Rewrite::Rename(Ref::UNIT);
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
         create_args_copy(ctx, env, r, arm, ir, types, b, &b_args);
@@ -368,6 +402,56 @@ impl<'a> IselCtx<'a, Arm> {
             }
         } else {
             todo!("float div")
+        }
+    }
+
+    fn rotate(
+        &mut self,
+        env: &Environment,
+        ir: &mut IrModify,
+        types: &Types,
+        left: bool,
+        r: Ref,
+        a: Ref,
+        b: Ref,
+    ) {
+        use Primitive as P;
+
+        let p: P = types[ir.get_ref_ty(r)].primitive().unwrap();
+        if p == P::I1 {
+            // 1-bit rotate always ends up with the same value
+            return;
+        }
+        let arm = self.asm;
+        let dst = self.regs.get_one(r);
+        let a = self.regs.get_one(a);
+        let b = self.regs.get_one(b);
+        let b = if left {
+            // rol is just ror with a negation applied before
+            // also use the dst vreg for the result of the neg
+            ir.add_before(env, r, arm.sub_r32(dst, WZR, b));
+            dst
+        } else {
+            b
+        };
+        match p {
+            P::U8 | P::I8 => {
+                let tmp = ir.new_reg::<Reg>(RegClass::GP32);
+                ir.add_before(env, r, arm.bfm_32(tmp, a, 24, 7));
+                let shift = ir.new_reg::<Reg>(RegClass::GP32);
+                ir.add_before(env, r, arm.and_i32(shift, b, 0, 2)); // and shift, b, #7
+                ir.replace(env, r, arm.lsr_r32(dst, tmp, shift));
+            }
+            P::U16 | P::I16 => {
+                let tmp = ir.new_reg::<Reg>(RegClass::GP32);
+                ir.add_before(env, r, arm.bfm_32(tmp, a, 16, 15));
+                ir.replace(env, r, arm.ror_r32(dst, tmp, b));
+            }
+            P::U32 | P::I32 => ir.replace(env, r, arm.ror_r32(dst, a, b)),
+            P::U64 | P::I64 => ir.replace(env, r, arm.ror_r64(dst, a, b)),
+            P::U128 | P::I128 => todo!("128-bit rotate"),
+            P::I1 => unreachable!(), // handled above
+            P::F32 | P::F64 | P::Ptr => unreachable!(),
         }
     }
 
