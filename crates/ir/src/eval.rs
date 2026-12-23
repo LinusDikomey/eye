@@ -409,12 +409,12 @@ pub fn eval<E: EvalEnvironment>(
                 }
             } else if let Some(typed_inst) = inst.as_module(dialects.arith) {
                 use crate::dialect::Arith as I;
-                let p = types[typed_inst.ty()].primitive::<Primitive>().unwrap();
-                if let Some(binop) = typed_inst.op().int_binop(p) {
+                if let Some(binop) = typed_inst.op().int_binop() {
                     let (l, r): (Ref, Ref) = ir.args(inst, env.env());
+                    let p = types[ir.get_ref_ty(l)].primitive::<Primitive>().unwrap();
                     let l = get_int_ref(&values, l);
                     let r = get_int_ref(&values, r);
-                    Val::Int(binop.fold(l, r))
+                    Val::Int(binop.fold(p, l, r))
                 } else {
                     match typed_inst.op() {
                         I::Shl | I::Shr | I::Rol | I::Ror => unreachable!("handled by int_binop"),

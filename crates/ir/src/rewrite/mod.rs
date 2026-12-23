@@ -111,6 +111,16 @@ impl IntoVisit<Rewrite> for Ref {
         Some(Rewrite::Rename(self))
     }
 }
+impl IntoVisit<Rewrite> for bool {
+    fn into_visit(
+        self,
+        _ir: &mut IrModify,
+        _env: &Environment,
+        _block: BlockId,
+    ) -> Option<Rewrite> {
+        Some(Rewrite::Rename(Ref::from_bool(self)))
+    }
+}
 impl IntoVisit<Rewrite> for () {
     fn into_visit(
         self,

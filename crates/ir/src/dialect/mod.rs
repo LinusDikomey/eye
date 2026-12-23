@@ -23,6 +23,19 @@ primitives! {
     Ptr = 8
 }
 impl Primitive {
+    pub fn bit_size(self) -> NonZeroU64 {
+        NonZeroU64::new(match self {
+            Self::I1 => 1,
+            Self::I8 | Self::U8 => 8,
+            Self::I16 | Self::U16 => 16,
+            Self::I32 | Self::U32 | Self::F32 => 32,
+            // FIXME(target ptr size)
+            Self::I64 | Self::U64 | Self::F64 | Self::Ptr => 64,
+            Self::I128 | Self::U128 => 128,
+        })
+        .unwrap()
+    }
+
     pub fn byte_size(self) -> NonZeroU64 {
         NonZeroU64::new(match self {
             Self::I1 | Self::I8 | Self::U8 => 1,

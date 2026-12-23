@@ -1,6 +1,22 @@
 #[macro_export]
 macro_rules! arg {
     ($modules: ident, $ir: ident, $env: ident, $arg: ident, _) => {};
+    ($modules: ident, $ir: ident, $env: ident, $arg: ident, true) => {
+        let $crate::Argument::Ref(value) = $arg else {
+            unreachable!("invalid argument type, expected Ref");
+        };
+        if value != Ref::TRUE {
+            return ::core::option::Option::None;
+        }
+    };
+    ($modules: ident, $ir: ident, $env: ident, $arg: ident, false) => {
+        let $crate::Argument::Ref(value) = $arg else {
+            unreachable!("invalid argument type, expected Ref");
+        };
+        if value != Ref::FALSE {
+            return ::core::option::Option::None;
+        }
+    };
     ($modules: ident, $ir: ident, $env: ident, $arg: ident, $var: ident) => {
         let $crate::Argument::Ref($var) = $arg else {
             unreachable!("invalid argument type, expected Ref");

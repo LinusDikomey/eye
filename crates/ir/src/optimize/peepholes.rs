@@ -90,73 +90,74 @@ fn pre_peephole(
     block: BlockId,
     _ctx: &mut PeepholeCtx,
 ) -> Option<Rewrite> {
-    if let Some(arith) = inst.as_module(dialects.arith) {
-        let ty = types[inst.ty()].primitive().unwrap();
-        if let Some(binop) = arith.inst.int_binop(ty) {
-            let (lhs, rhs): (Ref, Ref) = ir.typed_args(&arith);
-            // if any of the operands of one of these instructions is undef, the whole
-            // instruction becomes undef
-            for arg in [lhs, rhs] {
-                if !arg.is_ref() {
-                    continue;
-                }
-                if ir
-                    .get_inst(arg)
-                    .as_module(BUILTIN)
-                    .is_some_and(|inst| inst.op() == Builtin::Undef)
-                {
-                    return Some(Rewrite::Rename(arg));
-                }
+    if let Some(arith) = inst.as_module(dialects.arith)
+        && let Some(binop) = arith.inst.int_binop()
+    {
+        let resulting_ty: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        let (lhs, rhs): (Ref, Ref) = ir.typed_args(&arith);
+        // if any of the operands of one of these instructions is undef, the whole
+        // instruction becomes undef
+        for arg in [lhs, rhs] {
+            if !arg.is_ref() {
+                continue;
             }
-            let l_int: Option<u64> = lhs.into_bool().map(u64::from).or_else(|| {
-                ir.get_inst(lhs)
-                    .as_module(dialects.arith)
-                    .and_then(|i| (i.inst == Arith::Int).then(|| ir.typed_args(&i)))
-            });
-            let r_int: Option<u64> = rhs.into_bool().map(u64::from).or_else(|| {
-                ir.get_inst(rhs)
-                    .as_module(dialects.arith)
-                    .and_then(|i| (i.inst == Arith::Int).then(|| ir.typed_args(&i)))
-            });
-            match (l_int, r_int) {
-                (Some(l), Some(r)) => {
-                    let folded = binop.fold(l, r);
-                    return if ty == Primitive::I1 {
-                        Some(Rewrite::Rename(if folded != 0 {
-                            Ref::TRUE
-                        } else {
-                            Ref::FALSE
-                        }))
+            if ir
+                .get_inst(arg)
+                .as_module(BUILTIN)
+                .is_some_and(|inst| inst.op() == Builtin::Undef)
+            {
+                return Some(Rewrite::Rename(arg));
+            }
+        }
+        let l_int: Option<u64> = lhs.into_bool().map(u64::from).or_else(|| {
+            ir.get_inst(lhs)
+                .as_module(dialects.arith)
+                .and_then(|i| (i.inst == Arith::Int).then(|| ir.typed_args(&i)))
+        });
+        let r_int: Option<u64> = rhs.into_bool().map(u64::from).or_else(|| {
+            ir.get_inst(rhs)
+                .as_module(dialects.arith)
+                .and_then(|i| (i.inst == Arith::Int).then(|| ir.typed_args(&i)))
+        });
+        match (l_int, r_int) {
+            (Some(l), Some(r)) => {
+                let folded = binop.fold(types[ir.get_ref_ty(lhs)].primitive().unwrap(), l, r);
+                return if resulting_ty == Primitive::I1 {
+                    Some(Rewrite::Rename(if folded != 0 {
+                        Ref::TRUE
                     } else {
-                        dialects
-                            .arith
-                            .Int(folded, inst.ty())
-                            .into_visit(ir, env, block)
-                    };
-                }
-                (Some(_), None) => {
-                    if binop.commutative {
-                        // if only the lhs is a constant and the op is commutative, swap the operands
-                        return (inst.function, (rhs, lhs), arith.ty()).into_visit(ir, env, block);
-                    }
-                }
-                (None, Some(b)) => {
-                    // op(op(a, 1), 2) => op(a, fold(1, 2)) (reassociate and fold constants)
-                    if binop.associative
-                        && let Some(l_inst) = ir.get_inst(lhs).as_module(dialects.arith)
-                        && l_inst.op() == arith.op()
-                        && let (x, y) = ir.typed_args::<(Ref, Ref), _>(&l_inst)
-                        && let Some(int_inst) = ir.get_inst(y).as_module(dialects.arith)
-                        && int_inst.op() == Arith::Int
-                    {
-                        let a: u64 = ir.typed_args(&int_inst);
-                        let folded =
-                            ir.add_before(env, r, dialects.arith.Int(binop.fold(a, b), inst.ty()));
-                        return (inst.function, (x, folded), inst.ty()).into_visit(ir, env, block);
-                    }
-                }
-                (None, None) => {}
+                        Ref::FALSE
+                    }))
+                } else {
+                    dialects
+                        .arith
+                        .Int(folded, inst.ty())
+                        .into_visit(ir, env, block)
+                };
             }
+            (Some(_), None) => {
+                if binop.commutative {
+                    // if only the lhs is a constant and the op is commutative, swap the operands
+                    return (inst.function, (rhs, lhs), arith.ty()).into_visit(ir, env, block);
+                }
+            }
+            (None, Some(b)) => {
+                // op(op(a, 1), 2) => op(a, fold(1, 2)) (reassociate and fold constants)
+                if binop.associative
+                    && let Some(l_inst) = ir.get_inst(lhs).as_module(dialects.arith)
+                    && l_inst.op() == arith.op()
+                    && let (x, y) = ir.typed_args::<(Ref, Ref), _>(&l_inst)
+                    && let Some(int_inst) = ir.get_inst(y).as_module(dialects.arith)
+                    && int_inst.op() == Arith::Int
+                {
+                    let p: Primitive = types[ir.get_ref_ty(x)].primitive().unwrap();
+                    let a: u64 = ir.typed_args(&int_inst);
+                    let folded =
+                        ir.add_before(env, r, dialects.arith.Int(binop.fold(p, a, b), inst.ty()));
+                    return (inst.function, (x, folded), inst.ty()).into_visit(ir, env, block);
+                }
+            }
+            (None, None) => {}
         }
     }
     None
@@ -230,6 +231,8 @@ rewrite::visitor! {
             arith.Shr(x, base, ty)
         };
 
+        (arith.Not true) => false;
+        (arith.Not false) => true;
         (arith.Not (arith.Not a)) => a;
         (%r = arith.Not (arith.Int 0)) => arith.Int(1, ir.get_ref_ty(r));
         (%r = arith.Not (arith.Int 1)) => arith.Int(0, ir.get_ref_ty(r));
