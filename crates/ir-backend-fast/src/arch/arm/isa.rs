@@ -209,6 +209,9 @@ ir::instructions! {
     > sxtb_32 _, _, 0u32, 7u32;
     > sxth_32 _, _, 0u32, 15u32;
     sbfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    > sxtb_64 _, _, 0u32, 7u32;
+    > sxth_64 _, _, 0u32, 15u32;
+    > sxtw_64 _, _, 0u32, 31u32;
 
     bfm_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
     bfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
@@ -217,6 +220,9 @@ ir::instructions! {
     > uxtb_32 _, _, 0u32, 7u32;
     > uxth_32 _, _, 0u32, 15u32;
     ubfm_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
+    > uxtb_64 _, _, 0u32, 7u32;
+    > uxth_64 _, _, 0u32, 15u32;
+    > uxtw_64 _, _, 0u32, 31u32;
 
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     add_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;

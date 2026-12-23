@@ -3,19 +3,19 @@ use std::convert::Infallible;
 use ir::{
     BlockGraph, BlockId, Environment, FunctionId, IntoArgs, MCReg, MCRegOffset, ModuleOf,
     Primitive, Ref, StackSlot, TypeId, Types,
-    mc::{BackendState, Mc},
+    mc::{BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     rewrite::{ReverseRewriteOrder, Rewrite},
     slots::Slots,
 };
 
 use crate::{
-    IselCtx, Size,
+    ArithClass, IselCtx, Size,
     arch::{
         arm::isa::{Arm, Cond, Reg, RegClass, WZR, XZR},
         prepare_isel,
     },
-    int_size_of_ref,
+    arith_class, int_size_of_ref,
 };
 
 impl crate::InstructionSelector<Arm> for InstructionSelector {
@@ -79,7 +79,8 @@ fn reg_class_of_primitive(p: Primitive) -> RegClass {
     match p {
         P::I1 | P::I8 | P::U8 | P::I16 | P::U16 | P::I32 | P::U32 => RegClass::GP32,
         P::I64 | P::U64 | P::Ptr => RegClass::GP64,
-        P::F32 | P::F64 | P::I128 | P::U128 => todo!(),
+        P::F32 | P::F64 => todo!("floats"),
+        P::I128 | P::U128 => todo!("large ints"),
     }
 }
 
@@ -236,7 +237,47 @@ ir::visitor! {
     (%r = arith.Rol a b) => ctx.rotate(env, ir, types, true, r, a, b);
     (%r = arith.Ror a b) => ctx.rotate(env, ir, types, false, r, a, b);
 
-    (%r = arith.CastInt a) => todo!("int casts");
+    (%r = arith.CastInt x) => {
+        let src = ctx.regs.get_one(x);
+        let dst = ctx.regs.get_one(r);
+        use ArithClass::{Float, Signed, Unsigned};
+        use Size::{S8, S16, S32, S64, S128};
+        match (arith_class(x, ir, types), arith_class(r, ir, types)) {
+            ((Float, _), _) | (_, (Float, _)) => unreachable!(),
+            ((_, S128), _) | (_, (_, S128)) => todo!("128-bit casts"),
+
+            // sign extension
+            // sxtb_32
+            ((Signed, S8), (_, S16 | S32)) => ir.replace(env, r, arm.sbfm_32(dst, src, 0, 7)),
+            // sxth_32
+            ((Signed, S16), (_, S32)) => ir.replace(env, r, arm.sbfm_32(dst, src, 0, 15)),
+            // sxtb_64
+            ((Signed, S8), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 7)),
+            // sxth_64
+            ((Signed, S16), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 15)),
+            // sxtw_64
+            ((Signed, S32), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 31)),
+
+            // zero extension
+            // uxtb_32
+            ((Unsigned, S8), (_, S16 | S32)) => ir.replace(env, r, arm.ubfm_32(dst, src, 0, 7)),
+            // uxth_32
+            ((Unsigned, S16), (_, S32)) => ir.replace(env, r, arm.ubfm_32(dst, src, 0, 15)),
+            // uxtb_64
+            ((Unsigned, S8), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 7)),
+            // uxth_64
+            ((Unsigned, S16), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 15)),
+            // uxtw_64
+            ((Unsigned, S32), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 31)),
+
+            // trivial same-size or narrowing cast (higher bits are allowed to have garbage)
+            // are simply a copy
+            (_, (_, S8))
+            | ((_, S16 | S32 | S64), (_, S16))
+            | ((_, S32 | S64), (_, S32))
+            | ((_, S64), (_, S64)) => ir.replace(env, r, parallel_copy(mc, &[dst, src])),
+        }
+    };
     (%r = arith.CastFloat a) => todo!("floats");
     (%r = arith.CastIntToFloat a) => todo!("floats");
     (%r = arith.CastFloatToInt a) => todo!("floats");
@@ -256,7 +297,7 @@ ir::visitor! {
     (%r = mem.Global (global id)) => arm.global_addr(ctx.regs.get_one(r), id);
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
-        create_args_copy(ctx, env, r, arm, ir, types, b, &b_args);
+        create_args_copy(ctx, env, r, ir, types, b, &b_args);
         arm.b(b)
     };
     (%r = cf.Branch cond (@b1 b1_args) (@b2 b2_args)) => {
@@ -266,16 +307,16 @@ ir::visitor! {
             } else {
                 (b2, b2_args.to_vec())
             };
-            create_args_copy(ctx, env, r, arm, ir, types, target, &args);
+            create_args_copy(ctx, env, r, ir, types, target, &args);
             arm.b(target)
         } else {
             let b1_args = b1_args.to_vec();
             let b2_args = b2_args.to_vec();
             let cond = ctx.regs.get_one(cond);
             ir.add_before(env, r, arm.subs_i32(WZR, cond, 0));
-            create_args_copy(ctx, env, r, arm, ir, types, b1, &b1_args);
+            create_args_copy(ctx, env, r, ir, types, b1, &b1_args);
             ir.add_before(env, r, arm.bcond(b1, Cond::NE as u32));
-            create_args_copy(ctx, env, r, arm, ir, types, b2, &b2_args);
+            create_args_copy(ctx, env, r, ir, types, b2, &b2_args);
             arm.b(b2)
         }
     };
@@ -515,12 +556,12 @@ fn create_args_copy(
     ctx: &mut IselCtx<Arm>,
     env: &Environment,
     before: Ref,
-    arm: ModuleOf<Arm>,
     ir: &mut IrModify,
     types: &Types,
     target: BlockId,
     args: &[Ref],
 ) {
+    let arm = ctx.asm;
     ctx.create_args_copy(env, before, ir, types, target, args, |ir, env, reg, b| {
         ir.add_before(env, before, arm.movz_32(reg, 0, b as u32));
     });
