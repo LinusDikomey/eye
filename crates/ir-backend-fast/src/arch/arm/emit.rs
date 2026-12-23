@@ -340,7 +340,7 @@ fn mov_imm(opc: u8, (rd, hw, imm16): (Reg, Int32, Int32), sf: bool) -> u32 {
         30..29 opc,
         28..23 0b100101,
         22..21 hw,
-        20..5  Imm::new(16, true, 1).encode(imm16 as i32).unwrap(),
+        20..5  imm16,
          4..0  rd.index(),
     }
 }

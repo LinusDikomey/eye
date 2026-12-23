@@ -106,11 +106,11 @@ ir::visitor! {
         match int_size_of_ref(r, ir, types) {
             Size::S8 => {
                 let reg = ctx.regs.get_one(r);
-                ir.replace(env, r, arm.movz_32(reg, 0, x as i8 as u32));
+                ir.replace(env, r, arm.movz_32(reg, 0, x as u8 as u32));
             }
             Size::S16 => {
                 let reg = ctx.regs.get_one(r);
-                ir.replace(env, r, arm.movz_32(reg, 0, x as i16 as u32));
+                ir.replace(env, r, arm.movz_32(reg, 0, x as u16 as u32));
             }
             size @ (Size::S32 | Size::S64) => {
                 let reg = ctx.regs.get_one(r);

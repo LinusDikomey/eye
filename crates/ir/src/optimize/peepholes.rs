@@ -91,7 +91,7 @@ fn pre_peephole(
     _ctx: &mut PeepholeCtx,
 ) -> Option<Rewrite> {
     if let Some(arith) = inst.as_module(dialects.arith) {
-        let ty = types[inst.ty()];
+        let ty = types[inst.ty()].primitive().unwrap();
         if let Some(binop) = arith.inst.int_binop(ty) {
             let (lhs, rhs): (Ref, Ref) = ir.typed_args(&arith);
             // if any of the operands of one of these instructions is undef, the whole
@@ -120,8 +120,8 @@ fn pre_peephole(
             });
             match (l_int, r_int) {
                 (Some(l), Some(r)) => {
-                    let folded = (binop.fold)(l, r);
-                    return if is_i1(ty) {
+                    let folded = binop.fold(l, r);
+                    return if ty == Primitive::I1 {
                         Some(Rewrite::Rename(if folded != 0 {
                             Ref::TRUE
                         } else {
@@ -150,11 +150,8 @@ fn pre_peephole(
                         && int_inst.op() == Arith::Int
                     {
                         let a: u64 = ir.typed_args(&int_inst);
-                        let folded = ir.add_before(
-                            env,
-                            r,
-                            dialects.arith.Int((binop.fold)(a, b), inst.ty()),
-                        );
+                        let folded =
+                            ir.add_before(env, r, dialects.arith.Int(binop.fold(a, b), inst.ty()));
                         return (inst.function, (x, folded), inst.ty()).into_visit(ir, env, block);
                     }
                 }
@@ -203,6 +200,12 @@ rewrite::visitor! {
     use cf: Cf;
 
     patterns:
+        (%r = arith.Neg (arith.Int (#x))) => {
+            let ty = ir.get_ref_ty(r);
+            let p = types[ty].primitive().unwrap();
+            arith.Int(Arith::fold_neg(p, x), ty)
+        };
+        (arith.Neg (arith.Neg x)) => x;
         (%r = arith.Add (builtin.Undef) __) => builtin.Undef(ir.get_ref_ty(r));
         (%r = arith.Add __ (builtin.Undef)) => builtin.Undef(ir.get_ref_ty(r));
         (%r = arith.Sub (builtin.Undef) __) => builtin.Undef(ir.get_ref_ty(r));
@@ -212,7 +215,7 @@ rewrite::visitor! {
         (arith.Sub(arith.Add a x) y) if x == y => a;
 
         // Mul(x, 2^n) -> x << n
-        (%r = arith.Mul x (arith.Int(#c))) if is_int(types[ir.get_ref_ty(r)]) => {
+        (%r = arith.Mul x (arith.Int (#c))) if is_int(types[ir.get_ref_ty(r)]) => {
             let ty = ir.get_ref_ty(r);
             let base = exact_log2(c)?;
             let base = ir.add_before(env, r, arith.Int(base.into(), ty));
