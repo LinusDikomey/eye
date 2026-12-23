@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 
 use ir::{
-    BlockGraph, BlockId, Environment, MCReg, MCRegOffset, ModuleOf, Primitive, Ref, StackSlot,
-    Types,
+    BlockGraph, BlockId, Environment, FunctionId, IntoArgs, MCReg, MCRegOffset, ModuleOf,
+    Primitive, Ref, StackSlot, TypeId, Types,
     mc::{BackendState, Mc},
     modify::{Insert, IrModify},
     rewrite::{ReverseRewriteOrder, Rewrite},
@@ -12,7 +12,7 @@ use ir::{
 use crate::{
     IselCtx, Size,
     arch::{
-        arm::isa::{Arm, Cond, Reg, RegClass, WZR},
+        arm::isa::{Arm, Cond, Reg, RegClass, WZR, XZR},
         prepare_isel,
     },
     int_size_of_ref,
@@ -140,70 +140,66 @@ ir::visitor! {
         }
     };
     (%r = arith.Neg a) => {
-        // TODO: different integer widths
-        arm.sub_e32(ctx.regs.get_one(r), WZR, ctx.regs.get_one(a))
+        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        if p.byte_size().get() == 8 {
+            ir.replace(env, r, arm.sub_r64(ctx.regs.get_one(r), XZR, ctx.regs.get_one(a)));
+        } else {
+            ir.replace(env, r, arm.sub_r32(ctx.regs.get_one(r), WZR, ctx.regs.get_one(a)));
+        }
     };
     (%r = arith.Not a) => {
         arm.subs_i32(WZR, ctx.regs.get_one(a), 1);
         arm.csinc_32(ctx.regs.get_one(r), WZR, WZR, Cond::NE as u32)
     };
-    (%r = arith.Add a b) => {
-        // TODO: different integer widths
-        arm.add_r32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b))
-    };
-    (%r = arith.Sub a b) => {
-        // TODO: different integer widths
-        arm.sub_e32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b))
-    };
-    (%r = arith.Mul a b) => {
-        // TODO: different integer widths
-        arm.madd_32(ctx.regs.get_one(r), ctx.regs.get_one(a), ctx.regs.get_one(b), WZR)
-    };
+    (%r = arith.Add a b) => ctx.arith(
+        env, ir, types, r, a, b,
+        Ext::Natural,
+        |r, a, b| arm.add_r32(r, a, b),
+        |r, a, b| arm.add_r64(r, a, b),
+    );
+    (%r = arith.Sub a b) => ctx.arith(
+        env, ir, types, r, a, b,
+        Ext::Natural,
+        |r, a, b| arm.sub_r32(r, a, b),
+        |r, a, b| arm.sub_r64(r, a, b),
+    );
+    (%r = arith.Mul a b) => ctx.arith(
+        env, ir, types, r, a, b,
+        Ext::Natural,
+        |r, a, b| arm.madd_32(r, a, b, WZR),
+        |r, a, b| arm.madd_64(r, a, b, XZR),
+    );
     (%r = arith.Div a b) => {
         // TODO: different integer widths
         let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
         let a = use_val(env, ir, types, &ctx.regs, arm, r, a, Ext::Natural);
         let b = use_val(env, ir, types, &ctx.regs, arm, r, b, Ext::Natural);
-        if p.is_signed_int() {
-            if p.byte_size().get() == 8 {
-                ir.replace(env, r, arm.sdiv_64(ctx.regs.get_one(r), a, b));
-            } else {
-                ir.replace(env, r, arm.sdiv_32(ctx.regs.get_one(r), a, b));
-            }
-        } else if p.is_unsigned_int() {
-            if p.byte_size().get() == 8 {
-                ir.replace(env, r, arm.udiv_64(ctx.regs.get_one(r), a, b));
-            } else {
-                ir.replace(env, r, arm.udiv_32(ctx.regs.get_one(r), a, b));
-            }
+        let dst = ctx.regs.get_one(r);
+        ctx.perform_div(env, ir, p, r, dst, a, b)
+    };
+    (%r = arith.Rem a b) => {
+        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
+        let a = use_val(env, ir, types, &ctx.regs, arm, r, a, Ext::Natural);
+        let b = use_val(env, ir, types, &ctx.regs, arm, r, b, Ext::Natural);
+        let dst = ctx.regs.get_one(r);
+        ctx.perform_div(env, ir, p, r, dst, a, b);
+        if p.byte_size().get() == 8 {
+            ir.add_after(env, r, arm.msub_64(dst, dst, b, a));
         } else {
-            todo!("float div")
+            ir.add_after(env, r, arm.msub_32(dst, dst, b, a));
         }
     };
 
-    (%r = arith.Or a b) => {
-        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
-        let dst = ctx.regs.get_one(r);
-        let a = ctx.regs.get_one(a);
-        let b = ctx.regs.get_one(b);
-        if p.byte_size().get() == 8 {
-            ir.replace(env, r, arm.orr_64(dst, a, b));
-        } else {
-            ir.replace(env, r, arm.orr_32(dst, a, b));
-        }
-    };
-
-    (%r = arith.And a b) => {
-        let p: Primitive = types[ir.get_ref_ty(r)].primitive().unwrap();
-        let dst = ctx.regs.get_one(r);
-        let a = ctx.regs.get_one(a);
-        let b = ctx.regs.get_one(b);
-        if p.byte_size().get() == 8 {
-            ir.replace(env, r, arm.and_r64(dst, a, b));
-        } else {
-            ir.replace(env, r, arm.and_r32(dst, a, b));
-        }
-    };
+    (%r = arith.Or a b) => ctx.arith(
+        env, ir, types, r, a, b, Ext::Natural,
+        |r, a, b| arm.orr_32(r, a, b),
+        |r, a, b| arm.orr_64(r, a, b),
+    );
+    (%r = arith.And a b) => ctx.arith(
+        env, ir, types, r, a, b, Ext::Natural,
+        |r, a, b| arm.and_r32(r, a, b),
+        |r, a, b| arm.and_r64(r, a, b),
+    );
 
     (%r = arith.Eq a b) => ctx.cond(env, ir, types, r, a, b, Cond::EQ, Cond::EQ);
     (%r = arith.NE a b) => ctx.cond(env, ir, types, r, a, b, Cond::NE, Cond::NE);
@@ -319,6 +315,62 @@ fn use_val(
 }
 
 impl<'a> IselCtx<'a, Arm> {
+    fn arith<'args, A32: IntoArgs<'args>, A64: IntoArgs<'args>>(
+        &mut self,
+        env: &Environment,
+        ir: &mut IrModify,
+        types: &Types,
+        r: Ref,
+        a: Ref,
+        b: Ref,
+        ext: Ext,
+        op32: impl FnOnce(MCReg, MCReg, MCReg) -> (FunctionId, A32, TypeId),
+        op64: impl FnOnce(MCReg, MCReg, MCReg) -> (FunctionId, A64, TypeId),
+    ) {
+        let dst = self.regs.get_one(r);
+        let a = use_val(env, ir, types, &self.regs, self.asm, r, a, ext);
+        let b = use_val(env, ir, types, &self.regs, self.asm, r, b, ext);
+        if types[ir.get_ref_ty(r)]
+            .primitive::<Primitive>()
+            .unwrap()
+            .byte_size()
+            .get()
+            == 8
+        {
+            ir.replace(env, r, op64(dst, a, b));
+        } else {
+            ir.replace(env, r, op32(dst, a, b));
+        }
+    }
+
+    fn perform_div(
+        &mut self,
+        env: &Environment,
+        ir: &mut IrModify,
+        p: Primitive,
+        replace: Ref,
+        dst: MCReg,
+        a: MCReg,
+        b: MCReg,
+    ) {
+        let arm = self.asm;
+        if p.is_signed_int() {
+            if p.byte_size().get() == 8 {
+                ir.replace(env, replace, arm.sdiv_64(dst, a, b));
+            } else {
+                ir.replace(env, replace, arm.sdiv_32(dst, a, b));
+            }
+        } else if p.is_unsigned_int() {
+            if p.byte_size().get() == 8 {
+                ir.replace(env, replace, arm.udiv_64(dst, a, b));
+            } else {
+                ir.replace(env, replace, arm.udiv_32(dst, a, b));
+            }
+        } else {
+            todo!("float div")
+        }
+    }
+
     fn load_store(
         &mut self,
         ir: &mut IrModify,

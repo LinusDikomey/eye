@@ -228,6 +228,10 @@ ir::instructions! {
     madd_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use),
     > mul_64 _, _, _, XZR;
 
+    // FIXME: correct names
+    msub_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use);
+    msub_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) a: MCReg(Usage::Use);
+
     sdiv_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
     sdiv_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
 

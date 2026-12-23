@@ -119,7 +119,7 @@ impl crate::Emit for Arm {
                 e.ir.typed_args(&inst),
             ),
             I::sub_r32 | I::sub_r64 => {
-                add_sub_shifted(inst.op() == I::sub_e64, true, false, e.ir.typed_args(&inst))
+                add_sub_shifted(inst.op() == I::sub_r64, true, false, e.ir.typed_args(&inst))
             }
             I::sub_e32 | I::sub_e64 => {
                 add_sub_extended(inst.op() == I::sub_e64, true, false, e.ir.typed_args(&inst))
@@ -134,7 +134,12 @@ impl crate::Emit for Arm {
             I::subs_r32 | I::subs_r64 => {
                 add_sub_shifted(inst.op() == I::subs_r64, true, true, e.ir.typed_args(&inst))
             }
-            I::madd_32 | I::madd_64 => madd(inst.op() == I::madd_64, e.ir.typed_args(&inst)),
+            I::madd_32 | I::madd_64 => {
+                madd_sub(inst.op() == I::madd_64, false, e.ir.typed_args(&inst))
+            }
+            I::msub_32 | I::msub_64 => {
+                madd_sub(inst.op() == I::msub_64, true, e.ir.typed_args(&inst))
+            }
             I::sdiv_32 | I::sdiv_64 | I::udiv_32 | I::udiv_64 => div(
                 matches!(inst.op(), I::sdiv_64 | I::udiv_64),
                 matches!(inst.op(), I::sdiv_32 | I::sdiv_64),
@@ -426,12 +431,12 @@ fn adrp(rd: Reg, imm: u32) -> u32 {
     }
 }
 
-fn madd(sf: bool, (rd, rn, rm, ra): (Reg, Reg, Reg, Reg)) -> u32 {
+fn madd_sub(sf: bool, sub: bool, (rd, rn, rm, ra): (Reg, Reg, Reg, Reg)) -> u32 {
     encode! {
         31 sf,
         30..21 0b0011011000,
         20..16 rm.index(),
-        15 false,
+        15 sub,
         14..10 ra.index(),
         9..5 rn.index(),
         4..0 rd.index(),
