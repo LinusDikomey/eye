@@ -603,7 +603,7 @@ ir::visitor! {
         ptr_offset(ctx, ir, types, env, dialects, r, array_ptr, offset);
     };
     (%r = mem.ArrayIndex array_ptr (type elem_ty) idx) => {
-        // CODEGEN: use more efficient addressing modes
+        // TODO(codegen): use more efficient addressing modes
         let stride = ir::type_layout(types[elem_ty], types, env.primitives()).stride();
         let array_ptr = ctx.regs.get_one(array_ptr);
         let idx = ctx.regs.get_one(idx);

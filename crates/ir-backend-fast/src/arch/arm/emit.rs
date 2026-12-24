@@ -80,15 +80,17 @@ impl crate::Emit for Arm {
             }
             I::ldp_32 | I::ldp_64 | I::stp_32 | I::stp_64 => {
                 let is_load = matches!(op, I::ldp_32 | I::ldp_64);
+                let is_64 = matches!(op, I::ldp_64 | I::stp_64);
                 let (dst1, dst2, mem): (Reg, Reg, RegOffset) = e.ir.typed_args(&inst);
+                let imm = if is_64 {
+                    Imm::new(10, true, 8)
+                } else {
+                    Imm::new(9, true, 8)
+                };
                 load_store_pair_signed_imm(
-                    if matches!(op, I::ldp_64 | I::stp_64) {
-                        0b10
-                    } else {
-                        0b00
-                    },
+                    if is_64 { 0b10 } else { 0b00 },
                     is_load,
-                    mem.1 as i8,
+                    imm.encode(mem.1).unwrap(),
                     dst2,
                     mem.0,
                     dst1,
@@ -105,6 +107,10 @@ impl crate::Emit for Arm {
                 false,
                 e.ir.typed_args(&inst),
             ),
+            I::add_regoffset64 => {
+                let (dst, ro): (Reg, RegOffset) = e.ir.typed_args(&inst);
+                add_sub_imm(true, false, false, false, (dst, ro.0, ro.1 as u32))
+            }
             I::add_r32 | I::add_r64 => {
                 add_sub_shifted(op == I::add_r64, false, false, e.ir.typed_args(&inst))
             }
@@ -168,6 +174,15 @@ impl crate::Emit for Arm {
                     e.text.len() as u64,
                 ));
                 branch(true, 0)
+            }
+            I::blr => blr(e.ir.typed_args(&inst)),
+            I::function_addr => {
+                let (dst, function): (Reg, FunctionId) = e.ir.typed_args(&inst);
+                let offset = e.text.len() as u64;
+                e.text.extend(adrp(dst, 0).to_le_bytes());
+                e.relocations
+                    .push(crate::Relocation::FunctionAddr(function.function, offset));
+                add_sub_imm(true, false, false, false, (dst, dst, 0))
             }
             I::global_addr => {
                 let (dst, global): (Reg, GlobalId) = e.ir.typed_args(&inst);
@@ -263,6 +278,14 @@ fn branch_cond(offset: i32, cond: u8) -> u32 {
     }
 }
 
+fn blr(rn: Reg) -> u32 {
+    encode! {
+        31..10 0b1101011000111111000000,
+        9..5 rn.index(),
+        4..0 0b00000,
+    }
+}
+
 fn orr(sf: bool, args: (Reg, Reg, Reg)) -> u32 {
     logical_shifted_reg(sf, 0b01, false, 0, args)
 }
@@ -322,12 +345,12 @@ fn load_store_unsigned_imm(load: bool, size: Size, imm12: u16, rn: Reg, rt: Reg)
     }
 }
 
-fn load_store_pair_signed_imm(opc: u8, load: bool, imm7: i8, rt2: Reg, rn: Reg, rt: Reg) -> u32 {
+fn load_store_pair_signed_imm(opc: u8, load: bool, imm7: u32, rt2: Reg, rn: Reg, rt: Reg) -> u32 {
     encode! {
         31..30 opc,
         29..23 0b1010010,
         22     load,
-        21..15 imm7 as u8,
+        21..15 imm7,
         14..10 rt2.index(),
         9 .. 5 rn.index(),
         4 .. 0 rt.index(),

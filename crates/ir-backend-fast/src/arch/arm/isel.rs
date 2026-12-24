@@ -2,7 +2,7 @@ use std::convert::Infallible;
 
 use ir::{
     BlockGraph, BlockId, Environment, FunctionId, IntoArgs, MCReg, MCRegOffset, ModuleOf,
-    Primitive, Ref, StackSlot, TypeId, Types,
+    Primitive, Ref, StackSlot, Type, TypeId, Types,
     mc::{BackendState, Mc, parallel_copy},
     modify::{Insert, IrModify},
     rewrite::{ReverseRewriteOrder, Rewrite},
@@ -240,43 +240,7 @@ ir::visitor! {
     (%r = arith.CastInt x) => {
         let src = ctx.regs.get_one(x);
         let dst = ctx.regs.get_one(r);
-        use ArithClass::{Float, Signed, Unsigned};
-        use Size::{S8, S16, S32, S64, S128};
-        match (arith_class(x, ir, types), arith_class(r, ir, types)) {
-            ((Float, _), _) | (_, (Float, _)) => unreachable!(),
-            ((_, S128), _) | (_, (_, S128)) => todo!("128-bit casts"),
-
-            // sign extension
-            // sxtb_32
-            ((Signed, S8), (_, S16 | S32)) => ir.replace(env, r, arm.sbfm_32(dst, src, 0, 7)),
-            // sxth_32
-            ((Signed, S16), (_, S32)) => ir.replace(env, r, arm.sbfm_32(dst, src, 0, 15)),
-            // sxtb_64
-            ((Signed, S8), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 7)),
-            // sxth_64
-            ((Signed, S16), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 15)),
-            // sxtw_64
-            ((Signed, S32), (_, S64)) => ir.replace(env, r, arm.sbfm_64(dst, src, 0, 31)),
-
-            // zero extension
-            // uxtb_32
-            ((Unsigned, S8), (_, S16 | S32)) => ir.replace(env, r, arm.ubfm_32(dst, src, 0, 7)),
-            // uxth_32
-            ((Unsigned, S16), (_, S32)) => ir.replace(env, r, arm.ubfm_32(dst, src, 0, 15)),
-            // uxtb_64
-            ((Unsigned, S8), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 7)),
-            // uxth_64
-            ((Unsigned, S16), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 15)),
-            // uxtw_64
-            ((Unsigned, S32), (_, S64)) => ir.replace(env, r, arm.ubfm_64(dst, src, 0, 31)),
-
-            // trivial same-size or narrowing cast (higher bits are allowed to have garbage)
-            // are simply a copy
-            (_, (_, S8))
-            | ((_, S16 | S32 | S64), (_, S16))
-            | ((_, S32 | S64), (_, S32))
-            | ((_, S64), (_, S64)) => ir.replace(env, r, parallel_copy(mc, &[dst, src])),
-        }
+        ctx.int_cast(env, ir, r, src, dst, arith_class(x, ir, types), arith_class(r, ir, types));
     };
     (%r = arith.CastFloat a) => todo!("floats");
     (%r = arith.CastIntToFloat a) => todo!("floats");
@@ -285,6 +249,10 @@ ir::visitor! {
     (%r = tuple.MemberValue _ _) => Rewrite::Rename(Ref::UNIT);
     (%r = tuple.InsertMember _ _ _) => Rewrite::Rename(Ref::UNIT);
 
+    (%r = mc.StackValue _ (#slot)) => {
+        let out = ctx.regs.get_one(r);
+        arm.add_regoffset64(out, MCRegOffset(StackSlot::new(slot as u32).into(), 0))
+    };
     (%r = mem.Load ptr) => {
         ctx.load_store(ir, env, types, Insert::Before(r), true, arm, r, ptr);
         Rewrite::Rename(Ref::UNIT)
@@ -292,9 +260,53 @@ ir::visitor! {
     (%r = mem.Store ptr value) => {
         ctx.load_store(ir, env, types, Insert::Before(r), false, arm, value, ptr);
         Rewrite::Rename(Ref::UNIT)
-
     };
+    (%r = mem.MemberPtr ptr (type tuple_ty) (#idx)) => {
+        let Type::Tuple(elem_types) = types[tuple_ty] else {
+            unreachable!()
+        };
+        let offset = ir::offset_in_tuple(elem_types, idx as u32, types, env.primitives());
+        ctx.ptr_offset(ir, types, env, r, ptr, offset);
+    };
+    (%r = mem.IntToPtr x) => ctx.int_cast(
+        env,
+        ir,
+        r,
+        ctx.regs.get_one(x),
+        ctx.regs.get_one(r),
+        arith_class(x, ir, types),
+        (ArithClass::Unsigned, Size::S64),
+    );
+    (%r = mem.PtrToInt x) => ctx.int_cast(
+        env,
+        ir,
+        r,
+        ctx.regs.get_one(x),
+        ctx.regs.get_one(r),
+        (ArithClass::Unsigned, Size::S64),
+        arith_class(r, ir, types),
+    );
     (%r = mem.Global (global id)) => arm.global_addr(ctx.regs.get_one(r), id);
+    (%r = mem.ArrayIndex array_ptr (type elem_ty) idx) => {
+        // TODO(codegen): use common index math abstractions utilizing shifts etc
+        let ptr = ctx.regs.get_one(array_ptr);
+        let idx = ctx.regs.get_one(idx);
+        let dst = ctx.regs.get_one(r);
+        let tmp_stride = ir.new_reg::<Reg>(RegClass::GP64);
+        let stride = ir::type_layout(types[elem_ty], types, env.primitives()).stride();
+        if stride >= 1 << 16 {
+            todo!("large array stride")
+        }
+        ir.add_before(env, r, arm.movz_64(tmp_stride, 0, stride as u32));
+        arm.madd_64(dst, idx, tmp_stride, ptr)
+    };
+    (%r = mem.Offset ptr (#offset)) => ctx.ptr_offset(ir, types, env, r, ptr, offset);
+    (%r = mem.FunctionPtr (fn id)) => arm.function_addr(ctx.regs.get_one(r), id);
+    (%r = mem.CallPtr .. ptr) => {
+        let ptr = ctx.regs.get_one(ptr);
+        ctx.abi.implement_call(r, ir, env, mc, arm, types, &ctx.regs, true, ctx.state);
+        arm.blr(ptr)
+    };
     (%r = cf.Goto (@b b_args)) => {
         let b_args = b_args.to_vec();
         create_args_copy(ctx, env, r, ir, types, b, &b_args);
@@ -340,6 +352,7 @@ enum Ext {
     /// sign-extend or zero-extend according to the type
     Natural,
     /// always zero-extend
+    #[allow(unused)] // TODO: clean up if it's not gonna be used
     Zero,
 }
 
@@ -549,6 +562,76 @@ impl<'a> IselCtx<'a, Arm> {
             r,
             arm.csinc_32(self.regs.get_one(r), WZR, WZR, cond as u32),
         )
+    }
+
+    fn int_cast(
+        &mut self,
+        env: &Environment,
+        ir: &mut IrModify,
+        replace: Ref,
+        src: MCReg,
+        dst: MCReg,
+        from: (ArithClass, Size),
+        to: (ArithClass, Size),
+    ) {
+        use ArithClass::{Float, Signed, Unsigned};
+        use Size::{S8, S16, S32, S64, S128};
+        let arm = self.asm;
+        match (from, to) {
+            ((Float, _), _) | (_, (Float, _)) => unreachable!(),
+            ((_, S128), _) | (_, (_, S128)) => todo!("128-bit casts"),
+
+            // sign extension
+            // sxtb_32
+            ((Signed, S8), (_, S16 | S32)) => ir.replace(env, replace, arm.sbfm_32(dst, src, 0, 7)),
+            // sxth_32
+            ((Signed, S16), (_, S32)) => ir.replace(env, replace, arm.sbfm_32(dst, src, 0, 15)),
+            // sxtb_64
+            ((Signed, S8), (_, S64)) => ir.replace(env, replace, arm.sbfm_64(dst, src, 0, 7)),
+            // sxth_64
+            ((Signed, S16), (_, S64)) => ir.replace(env, replace, arm.sbfm_64(dst, src, 0, 15)),
+            // sxtw_64
+            ((Signed, S32), (_, S64)) => ir.replace(env, replace, arm.sbfm_64(dst, src, 0, 31)),
+
+            // zero extension
+            // uxtb_32
+            ((Unsigned, S8), (_, S16 | S32)) => {
+                ir.replace(env, replace, arm.ubfm_32(dst, src, 0, 7))
+            }
+            // uxth_32
+            ((Unsigned, S16), (_, S32)) => ir.replace(env, replace, arm.ubfm_32(dst, src, 0, 15)),
+            // uxtb_64
+            ((Unsigned, S8), (_, S64)) => ir.replace(env, replace, arm.ubfm_64(dst, src, 0, 7)),
+            // uxth_64
+            ((Unsigned, S16), (_, S64)) => ir.replace(env, replace, arm.ubfm_64(dst, src, 0, 15)),
+            // uxtw_64
+            ((Unsigned, S32), (_, S64)) => ir.replace(env, replace, arm.ubfm_64(dst, src, 0, 31)),
+
+            // trivial same-size or narrowing cast (higher bits are allowed to have garbage)
+            // are simply a copy
+            (_, (_, S8))
+            | ((_, S16 | S32 | S64), (_, S16))
+            | ((_, S32 | S64), (_, S32))
+            | ((_, S64), (_, S64)) => ir.replace(env, replace, parallel_copy(self.mc, &[dst, src])),
+        }
+    }
+
+    fn ptr_offset(
+        &mut self,
+        ir: &mut IrModify,
+        _types: &Types,
+        env: &Environment,
+        r: Ref,
+        ptr: Ref,
+        offset: u64,
+    ) {
+        let arm = self.asm;
+        let dst = self.regs.get_one(r);
+        let ptr = self.regs.get_one(ptr);
+        if offset >= (1 << 12) {
+            todo!("large pointer offsets")
+        }
+        ir.replace(env, r, arm.add_i64(dst, ptr, offset as u32));
     }
 }
 

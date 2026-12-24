@@ -26,7 +26,7 @@ pub trait Abi<I: McInst> {
         i: ModuleOf<I>,
         types: &Types,
         regs: &Slots<MCReg>,
-        skip_first_arg: bool,
+        is_call_ptr: bool,
         state: &mut BackendState,
     );
     fn implement_return(

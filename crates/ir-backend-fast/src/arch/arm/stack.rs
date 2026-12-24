@@ -40,7 +40,9 @@ impl FunctionPass<BackendState> for StackFrameHandling {
             .iter()
             .map(|alloc| {
                 max_align = max_align.max(alloc.layout.align.get());
-                stack_size = stack_size.next_multiple_of(alloc.layout.size);
+                if alloc.layout.size > 0 {
+                    stack_size = stack_size.next_multiple_of(alloc.layout.size);
+                }
                 let start = stack_size;
                 stack_size += alloc.layout.size;
                 start

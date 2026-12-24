@@ -123,10 +123,11 @@ pub fn emit(
     for relocation in relocations {
         match relocation {
             Relocation::FunctionCall(id, offset) | Relocation::FunctionAddr(id, offset) => {
-                let (target_offset, symbol) = function_symbols[id.idx()];
+                let (target, symbol) = function_symbols[id.idx()];
+                let is_call = matches!(relocation, Relocation::FunctionCall(_, _));
                 match arch {
                     target::Arch::X86_64 => {
-                        if let Some(target_offset) = target_offset {
+                        if let Some(target_offset) = target {
                             let target_offset = target_offset
                                 .checked_signed_diff(offset)
                                 .and_then(|i| i.checked_sub(4))
@@ -136,7 +137,7 @@ pub fn emit(
                             text[offset as usize..offset as usize + 4]
                                 .copy_from_slice(&target_offset.to_le_bytes());
                         } else {
-                            let ty = if matches!(relocation, Relocation::FunctionCall(_, _)) {
+                            let ty = if is_call {
                                 relocation::RelocationTypeX86_64::Branch
                             } else {
                                 relocation::RelocationTypeX86_64::Signed
@@ -153,31 +154,69 @@ pub fn emit(
                         }
                     }
                     target::Arch::Aarch64 => {
-                        if let Some(target_offset) = target_offset {
-                            let encoded_offset = target_offset
+                        // only relocate immediately for calls, FunctionAddr needs page-relative
+                        // addressing and therefore can't be known here generally (maybe if it
+                        // is close it cuold be)
+                        if let Some(target) = target
+                            && is_call
+                        {
+                            let mut modify_with_imm = |offset, imm: u32| {
+                                let inst_bytes = &mut text[offset as usize..offset as usize + 4];
+                                let inst = u32::from_le_bytes(inst_bytes.try_into().unwrap());
+                                inst_bytes.copy_from_slice(&(inst | imm).to_le_bytes());
+                            };
+                            // if is_call {
+                            let encoded_offset = target
                                 .checked_signed_diff(offset)
                                 .and_then(|i| i32::try_from(i).ok())
                                 .and_then(|i| Imm::new(28, true, 4).encode(i))
                                 .expect("Function call is out of range for imm26 offset");
-
-                            let inst_bytes = &mut text[offset as usize..offset as usize + 4];
-                            let inst = u32::from_le_bytes(inst_bytes.try_into().unwrap());
-                            inst_bytes.copy_from_slice(&(inst | encoded_offset).to_le_bytes());
+                            modify_with_imm(offset, encoded_offset)
+                            // } else {
+                            //     let pageoff =
+                            //         (target >> 12).checked_signed_diff(offset >> 12).unwrap();
+                            //     let pageoff = pageoff
+                            //         .try_into()
+                            //         .ok()
+                            //         .and_then(|pageoff| Imm::new(21, true, 1).encode(pageoff))
+                            //         .expect("TODO: handle function offset too large");
+                            //     let immlo = pageoff & 0b11;
+                            //     let immhi = pageoff >> 2;
+                            //     modify_with_imm(offset, (immlo << 29) | (immhi << 5));
+                            //     let add_bits = (target as u32 & 0xFFF) << 10;
+                            //     modify_with_imm(offset + 4, add_bits);
+                            // }
                         } else {
-                            let ty = if matches!(relocation, Relocation::FunctionCall(_, _)) {
-                                relocation::RelocationTypeArm64::Branch26
-                            } else {
-                                todo!()
-                            };
                             let offset = u32::try_from(offset).unwrap();
-                            relocation_infos.push(relocation::RelocationInfo::new(
-                                offset,
-                                symbol,
-                                true,
-                                relocation::RelocationLength::L4,
-                                true,
-                                ty,
-                            ));
+                            if is_call {
+                                relocation_infos.push(relocation::RelocationInfo::new(
+                                    offset,
+                                    symbol,
+                                    true,
+                                    relocation::RelocationLength::L4,
+                                    true,
+                                    relocation::RelocationTypeArm64::Branch26,
+                                ));
+                            } else {
+                                relocation_infos.extend([
+                                    relocation::RelocationInfo::new(
+                                        offset,
+                                        symbol,
+                                        true,
+                                        relocation::RelocationLength::L4,
+                                        true,
+                                        relocation::RelocationTypeArm64::Page21,
+                                    ),
+                                    relocation::RelocationInfo::new(
+                                        offset + 4,
+                                        symbol,
+                                        false,
+                                        relocation::RelocationLength::L4,
+                                        true,
+                                        relocation::RelocationTypeArm64::Pageoff12,
+                                    ),
+                                ]);
+                            };
                         }
                     }
                     _ => todo!("unhandled arch for mach-o relocation"),

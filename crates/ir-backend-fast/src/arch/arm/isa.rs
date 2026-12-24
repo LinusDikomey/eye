@@ -227,6 +227,8 @@ ir::instructions! {
     add_i32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
     add_i64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) imm12: Int32;
 
+    add_regoffset64 dst: MCReg(Usage::Def) ro: MCRegOffset(Usage::Use, U12);
+
     add_r32 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
     add_r64 dst: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
 
@@ -288,9 +290,11 @@ ir::instructions! {
     b block: BlockId;
     bcond block: BlockId cond: Int32;
     bl_function function: FunctionId;
+    blr rn: MCReg(Usage::Use);
 
 
-    // pseudoinstruction for loading a global address via (ldrp)+ldr
+    // pseudoinstructions for loading a function/global address via (ldrp)+ldr
+    function_addr dst: MCReg(Usage::Def) function: FunctionId;
     global_addr dst: MCReg(Usage::Def) global: GlobalId;
 }
 
@@ -302,7 +306,7 @@ impl McInst for Arm {
         abi: &'static dyn ir::mc::Abi<Self>,
     ) -> <Self::Reg as ir::mc::Register>::RegisterBits {
         match self {
-            Self::bl_function => abi.caller_saved(),
+            Self::bl_function | Self::blr => abi.caller_saved(),
             _ => Reg::NO_BITS,
         }
     }
@@ -320,7 +324,7 @@ impl Arm {
     }
 
     pub fn is_call(&self) -> bool {
-        matches!(self, Self::bl_function)
+        matches!(self, Self::bl_function | Self::blr)
     }
 }
 

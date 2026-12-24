@@ -58,7 +58,7 @@ impl Abi<Arm> for ArmAbi {
         arm: ModuleOf<Arm>,
         types: &ir::Types,
         regs: &ir::slots::Slots<ir::MCReg>,
-        skip_first_arg: bool,
+        is_call_ptr: bool,
         state: &mut BackendState,
     ) {
         let inst = ir.get_inst(call_inst);
@@ -66,7 +66,7 @@ impl Abi<Arm> for ArmAbi {
         let param_count = env[inst.function_id()].params().len();
         let args = ir
             .args_iter(inst, env)
-            .skip(skip_first_arg as usize)
+            .skip(is_call_ptr as usize)
             .map(|arg| {
                 let Argument::Ref(r) = arg else {
                     unreachable!()
@@ -77,8 +77,8 @@ impl Abi<Arm> for ArmAbi {
         let args: Box<[Ref]> = args.collect();
         let mut alloc = ParamAllocator::new(*self);
         for (i, arg) in args.into_iter().enumerate() {
-            let is_vararg = i >= param_count;
-            debug_assert!(!is_vararg || varargs, "Too many parameters");
+            let is_vararg = !is_call_ptr && i >= param_count;
+            debug_assert!(is_call_ptr || !is_vararg || varargs, "Too many parameters");
             let arg_ty = types[ir.get_ref_ty(arg)];
             let location = classify(types, arg_ty, env.primitives());
             let layout = ir::type_layout(arg_ty, types, env.primitives());
