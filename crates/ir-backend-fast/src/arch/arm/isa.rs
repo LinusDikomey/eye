@@ -180,7 +180,7 @@ ir::instructions! {
     movz_32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
     > mov_32 _, 0u32, _; // TODO: alias should also apply when both hw and imm16 are nonzero
     movz_64 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;
-    > mov_32 _, 0u32, _; // TODO: alias should also apply when both hw and imm16 are nonzero
+    > mov_64 _, 0u32, _; // TODO: alias should also apply when both hw and imm16 are nonzero
     movk_32 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
     movk_64 dst: MCReg(Usage::DefUse) hw: Int32 imm16: Int32;
 

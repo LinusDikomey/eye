@@ -95,7 +95,7 @@ impl FunctionPass<BackendState> for StackFrameHandling {
         let x30 = MCReg::from_phys(Reg::x30);
 
         // add/sub needs imm12, stp needs imm7 (imm10A8)
-        if sp_decrement >= (1 << 7) {
+        if sp_decrement >= (1 << 7) + 16 {
             todo!("handle large stack frames");
         }
         let sp_decrement = sp_decrement as u32;
