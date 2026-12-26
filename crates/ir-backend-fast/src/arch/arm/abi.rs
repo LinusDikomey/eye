@@ -400,21 +400,32 @@ fn extract(
     ir: &mut IrModify,
     env: &Environment,
     mc: ModuleOf<Mc>,
-    _arm: ModuleOf<Arm>,
+    arm: ModuleOf<Arm>,
     position: Insert,
     to: MCReg,
-    from: Reg,
+    from_phys: Reg,
     byte_offset: u8,
 ) {
     if byte_offset == 0 {
         ir.add_before_or_after(
             env,
             position,
-            parallel_copy(mc, &[to, MCReg::from_phys(from)]),
+            parallel_copy(mc, &[to, MCReg::from_phys(from_phys)]),
         );
-        return;
+    } else {
+        let from = MCReg::from_phys(from_phys);
+        let bit_offset = u32::from(byte_offset * 8);
+        match from_phys.class() {
+            RegClass::GP64 => {
+                ir.add_before_or_after(env, position, arm.ubfm_64(to, from, bit_offset, 63));
+            }
+            RegClass::GP32 => {
+                ir.add_before_or_after(env, position, arm.ubfm_32(to, from, bit_offset, 31));
+            }
+            RegClass::FP32 | RegClass::FP64 => todo!("floats"),
+            RegClass::ZR => unreachable!(),
+        }
     }
-    todo!("offset abi extraction")
 }
 
 fn insert_regs(
@@ -604,18 +615,31 @@ fn insert(
     ir: &mut IrModify,
     env: &Environment,
     mc: ModuleOf<Mc>,
-    _arm: ModuleOf<Arm>,
+    arm: ModuleOf<Arm>,
     position: Insert,
-    dst: Reg,
+    dst_phys: Reg,
     src: MCReg,
-    reg_offset: u8,
+    byte_offset: u8,
     first: bool,
 ) {
-    let dst = MCReg::from_phys(dst);
-    if !first || reg_offset != 0 {
-        todo!()
+    let dst = MCReg::from_phys(dst_phys);
+    if !first || byte_offset != 0 {
+        let bit_offset = u32::from(byte_offset * 8);
+        match dst_phys.class() {
+            RegClass::GP64 => {
+                let prev = MCReg::from_phys(if first { Reg::xzr } else { dst_phys });
+                ir.add_before_or_after(env, position, arm.orr_64(dst, prev, src, bit_offset));
+            }
+            RegClass::GP32 => {
+                let prev = MCReg::from_phys(if first { Reg::wzr } else { dst_phys });
+                ir.add_before_or_after(env, position, arm.orr_32(dst, prev, src, bit_offset));
+            }
+            RegClass::FP32 | RegClass::FP64 => todo!("floats"),
+            RegClass::ZR => unreachable!(),
+        }
+    } else {
+        ir.add_before_or_after(env, position, parallel_copy(mc, &[dst, src]));
     }
-    ir.add_before_or_after(env, position, parallel_copy(mc, &[dst, src]));
 }
 
 enum Storage {

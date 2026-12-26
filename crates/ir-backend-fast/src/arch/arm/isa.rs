@@ -159,13 +159,13 @@ ir::instructions! {
 
     !all_return unit
 
-    orr_32 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
-    > mov_32 _, WZR, _;
-    orr_64 x: MCReg(Usage::Def) a: MCReg(Usage::Use) b: MCReg(Usage::Use);
-    > mov_64 _, WZR, _;
+    orr_32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
+    > mov_32 _, WZR, _, 0u32;
+    orr_64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
+    > mov_64 _, WZR, _, 0u32;
 
-    and_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
-    and_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    and_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
+    and_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
 
     /// imms + 1 ones, rotated right by immr or repeated values for imms > 31
     and_i32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
@@ -173,8 +173,8 @@ ir::instructions! {
     /// (currently not possible since N=1 is fixed for now)
     and_i64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) immr6: Int32 imms6: Int32;
 
-    eor_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
-    eor_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use);
+    eor_r32 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
+    eor_r64 rd: MCReg(Usage::Def) rn: MCReg(Usage::Use) rm: MCReg(Usage::Use) shift_amount: Int32;
 
     // shift = hw * 16
     movz_32 dst: MCReg(Usage::Def) hw: Int32 imm16: Int32;

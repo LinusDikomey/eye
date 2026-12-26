@@ -193,13 +193,13 @@ ir::visitor! {
 
     (%r = arith.Or a b) => ctx.arith(
         env, ir, types, r, a, b, Ext::Any,
-        |r, a, b| arm.orr_32(r, a, b),
-        |r, a, b| arm.orr_64(r, a, b),
+        |r, a, b| arm.orr_32(r, a, b, 0),
+        |r, a, b| arm.orr_64(r, a, b, 0),
     );
     (%r = arith.And a b) => ctx.arith(
         env, ir, types, r, a, b, Ext::Any,
-        |r, a, b| arm.and_r32(r, a, b),
-        |r, a, b| arm.and_r64(r, a, b),
+        |r, a, b| arm.and_r32(r, a, b, 0),
+        |r, a, b| arm.and_r64(r, a, b, 0),
     );
 
     (%r = arith.Eq a b) => ctx.cond(env, ir, types, r, a, b, Cond::EQ, Cond::EQ);
@@ -211,8 +211,8 @@ ir::visitor! {
 
     (%r = arith.Xor a b) => ctx.arith(
         env, ir, types, r, a, b, Ext::Any,
-        |r, a, b| arm.eor_r32(r, a, b),
-        |r, a, b| arm.eor_r64(r, a, b),
+        |r, a, b| arm.eor_r32(r, a, b, 0),
+        |r, a, b| arm.eor_r64(r, a, b, 0),
     );
     (%r = arith.Shl a b) => ctx.arith(
         env, ir, types, r, a, b, Ext::Any,

@@ -24,7 +24,7 @@ impl crate::Emit for Arm {
             text.extend(fmov_reg((to, from), sf).to_le_bytes());
         } else {
             let zr = if sf { Reg::xzr } else { Reg::wzr };
-            text.extend(orr(sf, (to, zr, from)).to_le_bytes());
+            text.extend(orr(sf, (to, zr, from, 0)).to_le_bytes());
         }
     }
 
@@ -37,12 +37,12 @@ impl crate::Emit for Arm {
         let op = inst.op();
         let op: u32 = match op {
             I::and_r32 | I::and_r64 => {
-                logical_shifted_reg(op == I::and_r64, 0b00, false, 0, e.ir.typed_args(&inst))
+                logical_shifted_reg(op == I::and_r64, 0b00, false, e.ir.typed_args(&inst))
             }
             I::and_i32 | I::and_i64 => logical_imm(op == I::and_i64, 0b00, e.ir.typed_args(&inst)),
             I::orr_32 | I::orr_64 => orr(op == I::orr_64, e.ir.typed_args(&inst)),
             I::eor_r32 | I::eor_r64 => {
-                logical_shifted_reg(op == I::eor_r64, 0b10, false, 0, e.ir.typed_args(&inst))
+                logical_shifted_reg(op == I::eor_r64, 0b10, false, e.ir.typed_args(&inst))
             }
             I::movz_32 | I::movz_64 => mov_imm(0b10, e.ir.typed_args(&inst), op == I::movz_64),
             I::movk_32 | I::movk_64 => mov_imm(0b11, e.ir.typed_args(&inst), op == I::movk_64),
@@ -286,8 +286,8 @@ fn blr(rn: Reg) -> u32 {
     }
 }
 
-fn orr(sf: bool, args: (Reg, Reg, Reg)) -> u32 {
-    logical_shifted_reg(sf, 0b01, false, 0, args)
+fn orr(sf: bool, args: (Reg, Reg, Reg, u32)) -> u32 {
+    logical_shifted_reg(sf, 0b01, false, args)
 }
 
 fn fmov_reg((rd, rn): (Reg, Reg), sf: bool) -> u32 {
@@ -298,12 +298,17 @@ fn fmov_reg((rd, rn): (Reg, Reg), sf: bool) -> u32 {
         | rd.index() as u32
 }
 
-fn logical_shifted_reg(sf: bool, opc: u8, n: bool, imm6: u8, (rd, rn, rm): (Reg, Reg, Reg)) -> u32 {
+fn logical_shifted_reg(
+    sf: bool,
+    opc: u8,
+    n: bool,
+    (rd, rn, rm, imm6): (Reg, Reg, Reg, u32),
+) -> u32 {
     encode! {
         31     sf,
         30..29 opc,
         28..24 0b01010,
-        23..22 0b00, // shift
+        23..22 0b00, // shift = lsl
         21     n,
         20..16 rm.index(),
         15..10 imm6,
