@@ -87,6 +87,73 @@ impl Reg {
     pub const fn bit(self) -> RegBits {
         RegBits(1 << self.index() as u64)
     }
+
+    pub const UNIQUE_BITS: [Self; 64] = [
+        Self::x0,
+        Self::x1,
+        Self::x2,
+        Self::x3,
+        Self::x4,
+        Self::x5,
+        Self::x6,
+        Self::x7,
+        Self::x8,
+        Self::x9,
+        Self::x10,
+        Self::x11,
+        Self::x12,
+        Self::x13,
+        Self::x14,
+        Self::x15,
+        Self::x16,
+        Self::x17,
+        Self::x18,
+        Self::x19,
+        Self::x20,
+        Self::x21,
+        Self::x22,
+        Self::x23,
+        Self::x24,
+        Self::x25,
+        Self::x26,
+        Self::x27,
+        Self::x28,
+        Self::x29,
+        Self::x30,
+        Self::sp,
+        Self::d0,
+        Self::d1,
+        Self::d2,
+        Self::d3,
+        Self::d4,
+        Self::d5,
+        Self::d6,
+        Self::d7,
+        Self::d8,
+        Self::d9,
+        Self::d10,
+        Self::d11,
+        Self::d12,
+        Self::d13,
+        Self::d14,
+        Self::d15,
+        Self::d16,
+        Self::d17,
+        Self::d18,
+        Self::d19,
+        Self::d20,
+        Self::d21,
+        Self::d22,
+        Self::d23,
+        Self::d24,
+        Self::d25,
+        Self::d26,
+        Self::d27,
+        Self::d28,
+        Self::d29,
+        Self::d30,
+        Self::d31,
+    ];
 }
 
 pub const TMP_REGISTER: Reg = Reg::x16; // IP0
@@ -97,6 +164,11 @@ pub const SP: MCReg = MCReg::from_inner(Reg::sp as u32);
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RegBits(u64);
+impl RegBits {
+    pub fn count_ones(self) -> u32 {
+        self.0.count_ones()
+    }
+}
 impl fmt::Display for RegBits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

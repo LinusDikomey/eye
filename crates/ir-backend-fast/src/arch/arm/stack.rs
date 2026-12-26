@@ -9,7 +9,7 @@ use ir::{
 
 use crate::arch::arm::{
     abi,
-    isa::{Arm, Reg},
+    isa::{Arm, Reg, RegBits, SP},
 };
 
 pub struct StackFrameHandling {
@@ -76,10 +76,12 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                 *offset = new_fitting;
             }
         }
-        // TODO: either implement callee-saved register save here or handle it in regalloc
-        // let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
-        // let to_save =
-        //     used_regs & self.abi.callee_saved() & !(Reg::sp.bit() | abi::FRAME_POINTER.bit());
+        let used_regs = ir::mc::used_physical_registers::<Reg>(&ir, env);
+        let to_save =
+            used_regs & self.abi.callee_saved() & !(Reg::sp.bit() | abi::FRAME_POINTER.bit());
+
+        let callee_saved_size = to_save.count_ones() * 8;
+        stack_size += u64::from(callee_saved_size);
 
         stack_size = stack_size.next_multiple_of(abi::CALL_STACK_ALIGN);
         let mut sp_decrement = stack_size;
@@ -94,14 +96,15 @@ impl FunctionPass<BackendState> for StackFrameHandling {
         let x29 = MCReg::from_phys(Reg::x29);
         let x30 = MCReg::from_phys(Reg::x30);
 
-        // add/sub needs imm12, stp needs imm7 (imm10A8)
-        if sp_decrement >= (1 << 7) + 16 {
+        // add/sub needs imm12, stp needs a signed imm7 * 8 bytes -> 9 bits in one direction
+        if sp_decrement >= (1 << 9) + 16 {
             todo!("handle large stack frames");
         }
         let sp_decrement = sp_decrement as u32;
 
         if sp_decrement != 0 {
             ir.add_before(env, start, self.arm.sub_i64(sp, sp, sp_decrement));
+            let mut next_offset = sp_decrement;
             if !leaf {
                 ir.add_before(
                     env,
@@ -110,8 +113,35 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                         .stp_64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                 );
                 ir.add_before(env, start, self.arm.add_i64(x29, sp, sp_decrement - 16));
+                next_offset -= 16;
             }
-        }
+            // PERF: could do some clever bit tricks to iterate ones
+            let mut saved = Reg::UNIQUE_BITS
+                .into_iter()
+                .filter(|&r| r.bit() & to_save != RegBits::default());
+            while let Some(r1) = saved.next() {
+                if let Some(r2) = saved.next() {
+                    next_offset -= 16;
+                    ir.add_before(
+                        env,
+                        start,
+                        self.arm.stp_64(
+                            MCReg::from_phys(r1),
+                            MCReg::from_phys(r2),
+                            MCRegOffset(SP, next_offset as i32),
+                        ),
+                    );
+                } else {
+                    next_offset -= 8;
+                    ir.add_before(
+                        env,
+                        start,
+                        self.arm
+                            .str_64(MCReg::from_phys(r1), MCRegOffset(SP, next_offset as i32)),
+                    );
+                }
+            }
+        };
         for r in ir.refs() {
             let inst = ir.get_inst(r);
             if inst
@@ -120,6 +150,40 @@ impl FunctionPass<BackendState> for StackFrameHandling {
             {
                 // epilogue
                 if sp_decrement != 0 {
+                    let mut current_offset = sp_decrement;
+                    if !leaf {
+                        current_offset -= 16;
+                    }
+
+                    // PERF: could do some clever bit tricks to iterate ones
+                    let mut saved = Reg::UNIQUE_BITS
+                        .into_iter()
+                        .filter(|&r| r.bit() & to_save != RegBits::default());
+                    while let Some(r1) = saved.next() {
+                        if let Some(r2) = saved.next() {
+                            current_offset -= 16;
+                            ir.add_before(
+                                env,
+                                r,
+                                self.arm.ldp_64(
+                                    MCReg::from_phys(r1),
+                                    MCReg::from_phys(r2),
+                                    MCRegOffset(SP, current_offset as i32),
+                                ),
+                            );
+                        } else {
+                            current_offset -= 8;
+                            ir.add_before(
+                                env,
+                                r,
+                                self.arm.ldr_64(
+                                    MCReg::from_phys(r1),
+                                    MCRegOffset(SP, current_offset as i32),
+                                ),
+                            );
+                        }
+                    }
+
                     if !leaf {
                         ir.add_before(
                             env,
@@ -128,9 +192,9 @@ impl FunctionPass<BackendState> for StackFrameHandling {
                                 .ldp_64(x29, x30, MCRegOffset(sp, (sp_decrement - 16) as i32)),
                         );
                     }
+
                     ir.add_before(env, r, self.arm.add_i64(sp, sp, sp_decrement));
                 }
-                if sp_decrement != 0 {}
             }
         }
 
