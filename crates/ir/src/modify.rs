@@ -1111,11 +1111,10 @@ mod tests {
             b3:
                      cf.Ret unit
         "#;
-        let (function, mut types) = parse_function_body(&env, src);
+        let (function, types) = parse_function_body(&env, src);
         verify::function_body(&env, &function, &types, "test");
         let mut ir = IrModify::new(function);
-        let i64 = types.add(Primitive::I64);
-        let (_, n) = ir.add_block_arg(&env, BlockId(1), i64);
+        let (_, n) = ir.add_block_arg(&env, BlockId(1), crate::TypeId::UNIT);
         assert_eq!(n, 0);
         let function = ir.finish_and_compress(&env);
         for block in function.block_ids() {
