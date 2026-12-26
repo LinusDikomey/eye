@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 #[derive(clap::Subcommand, Default)]
 pub enum Cmd {
@@ -127,6 +127,9 @@ pub struct Args {
 
     #[clap(global = true, short('O'), long)]
     pub optimize: bool,
+
+    #[clap(global = true, long, default_value = "eyebuild")]
+    pub build_dir: PathBuf,
 }
 
 #[cfg(feature = "format")]

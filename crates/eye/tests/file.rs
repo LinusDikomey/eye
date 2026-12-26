@@ -3,7 +3,7 @@
 
 use std::{
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
 };
@@ -31,16 +31,29 @@ fn check_std() {
     eye::run(args).expect("std failed to check");
 }
 
-test_each_path! { for ["eye"] in "eye" => |[path]: [&Path; 1]| test_compiles(path) }
-
-fn test_compiles(path: &Path) {
-    test_compile_and_run(path, false, Backend::Llvm);
-    // FIXME: some optimizations are currently broken
-    test_compile_and_run(path, true, Backend::Llvm);
-    // test_compile_and_run(path, true, Backend::Fast);
+fn tmp_path(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("eye_compiler_test-{name}"));
+    std::fs::create_dir_all(&dir).expect("Failed to create tempdir for testing");
+    dir
 }
 
-fn test_compile_and_run(eye: &Path, optimize: bool, backend: Backend) {
+test_each_path! {
+    for ["eye"] in "eye" as debug_llvm => |[path]: [&Path; 1]|
+        test_compile_and_run(path, "debug-llvm", false, Backend::Llvm)
+}
+test_each_path! {
+    for ["eye"] in "eye" as opt_llvm => |[path]: [&Path; 1]|
+        test_compile_and_run(path, "opt-llvm", true, Backend::Llvm)
+}
+
+test_each_path! {
+    #[ignore = "fast backend is unfinished"]
+    for ["eye"] in "eye" as opt_fast => |[path]: [&Path; 1]|
+        test_compile_and_run(path, "opt-fast", true, Backend::Fast)
+}
+
+fn test_compile_and_run(eye: &Path, name: &str, optimize: bool, backend: Backend) {
+    let build_dir = tmp_path(name);
     setup();
     println!("Running file test {}", eye.display());
     let input = std::fs::read_to_string(eye.with_extension("in")).unwrap_or_default();
@@ -52,11 +65,12 @@ fn test_compile_and_run(eye: &Path, optimize: bool, backend: Backend) {
         path: Some(path.clone()),
         optimize,
         backend,
+        build_dir: build_dir.clone(),
         ..Default::default()
     };
     if out.exists() {
         eye::run(args).expect("Failed to compile");
-        let output = run_executable(path, input);
+        let output = run_executable(path, &build_dir, input);
         // TODO: not checking the exit status for now since some programs return other than 0
         // This should probably be defined in the .out file in these cases in the future
         // if !output.status.success() {
@@ -80,9 +94,9 @@ fn test_compile_and_run(eye: &Path, optimize: bool, backend: Backend) {
     }
 }
 
-fn run_executable(path: String, input: String) -> std::process::Output {
+fn run_executable(path: String, build_dir: &Path, input: String) -> std::process::Output {
     let (name, _) = eye::path_arg(Some(path)).unwrap();
-    let exe_file = eye::exe_file_path(&name);
+    let exe_file = eye::exe_file_path(build_dir, &name);
     let mut proc = Command::new(exe_file)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -100,6 +114,7 @@ fn run_executable(path: String, input: String) -> std::process::Output {
 /// Scans the README for code blocks to compils and run them, checking for successful exit
 fn readme_code_blocks() {
     setup();
+    let build_dir = tmp_path("readme_blocks");
     let readme = std::fs::read_to_string("README.md").unwrap();
     // skip the initial text block and step into each code block
     for code in readme.split("\n```").skip(1).step_by(2) {
@@ -111,10 +126,11 @@ fn readme_code_blocks() {
         eye::run(args::Args {
             cmd: args::Cmd::Build,
             path: Some(tmp_path.to_owned()),
+            build_dir: build_dir.clone(),
             ..Default::default()
         })
         .expect("Failed to compile README block");
-        let output = run_executable(tmp_path.to_owned(), String::new());
+        let output = run_executable(tmp_path.to_owned(), &build_dir, String::new());
         if !output.status.success() {
             panic!("README test finished with a non-zero exit code")
         }
@@ -126,6 +142,7 @@ fn test_project() {
     setup();
     test_compile_and_run(
         Path::new("crates/eye/tests/test-project"),
+        "project",
         false,
         Backend::Llvm,
     );
@@ -136,13 +153,15 @@ fn test_example() {
     setup();
 
     let path = "example.eye";
+    let build_dir = tmp_path("example");
     let args = args::Args {
         cmd: args::Cmd::Build,
         path: Some(path.to_owned()),
+        build_dir: build_dir.clone(),
         ..Default::default()
     };
     eye::run(args).expect("Failed to compile");
-    let output = run_executable(path.to_owned(), String::new());
+    let output = run_executable(path.to_owned(), &build_dir, String::new());
     assert!(output.status.success());
     let output = String::from_utf8(output.stdout).unwrap();
     let expected = "Hello, World\nArea of circle with radius 2.5: ~19\nBanana";

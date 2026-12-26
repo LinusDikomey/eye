@@ -209,8 +209,8 @@ pub fn run(args: args::Args) -> Result<(), MainError> {
                 ir::verify::module(&env, dialects.main);
             }
 
-            std::fs::create_dir_all(Path::new("eyebuild")).unwrap();
-            let obj_file = format!("eyebuild/{name}.o");
+            std::fs::create_dir_all(&args.build_dir).unwrap();
+            let obj_file = args.build_dir.join(&name).with_added_extension("o");
             match args.backend {
                 Backend::C => todo!("reimplement C backend"),
                 #[cfg(feature = "fast-backend")]
@@ -243,10 +243,10 @@ pub fn run(args: args::Args) -> Result<(), MainError> {
             if args.emit_obj || args.lib {
                 return Ok(());
             }
-            let exe_file = exe_file_path(&name);
+            let exe_file = exe_file_path(&args.build_dir, &name);
             if let Err(err) = compiler::link(
-                &obj_file,
-                &exe_file,
+                obj_file.to_str().expect("Non-utf8 paths aren't supported"),
+                exe_file.to_str().expect("Non-utf8 paths aren't supported"),
                 args.link_cmd.as_deref(),
                 &args.link,
                 &target,
@@ -283,12 +283,11 @@ pub fn run(args: args::Args) -> Result<(), MainError> {
     Ok(())
 }
 
-pub fn exe_file_path(name: &str) -> String {
-    #[cfg(not(target_os = "windows"))]
-    let exe_file_extension = "";
-    #[cfg(target_os = "windows")]
-    let exe_file_extension = ".exe";
-    format!("eyebuild/{name}{exe_file_extension}")
+pub fn exe_file_path(build_dir: &Path, name: &str) -> PathBuf {
+    cfg_select! {
+        target_os = "windows" => build_dir.join(name).with_added_extension("exe"),
+        _ => build_dir.join(name),
+    }
 }
 
 pub fn path_arg(path: Option<String>) -> Result<(String, ModuleStorage), MainError> {
