@@ -345,10 +345,10 @@ impl<T: TreeToken> AstBuilder<T> {
         for method in type_def.methods.values() {
             self.functions[method.function.idx()].context = FunctionContext::Method(id);
         }
-        for impl_ in &type_def.impls {
+        for (impl_, impl_idx) in type_def.impls.iter().zip(0..) {
             for method in &impl_.base.functions {
                 self.functions[method.function.idx()].context =
-                    FunctionContext::InherentImpl(id, impl_.implemented_trait);
+                    FunctionContext::InherentImpl { ty: id, impl_idx };
             }
         }
         self.types.push(type_def);
@@ -682,7 +682,11 @@ pub enum FunctionContext {
     None,
     Method(TypeId),
     Impl(TraitId, u32),
-    InherentImpl(TypeId, IdentPath),
+    InherentImpl {
+        ty: TypeId,
+        /// idx of the inherent impl in the type
+        impl_idx: u32,
+    },
 }
 
 #[derive(Debug)]

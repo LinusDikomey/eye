@@ -1,6 +1,6 @@
 use dmap::DHashMap;
 use error::Error;
-use parser::ast::{self, FunctionId, ModuleId, TraitId};
+use parser::ast::{self, FunctionId, ModuleId};
 
 use crate::{
     Compiler, Def, Type,
@@ -61,43 +61,43 @@ pub fn type_def(
         .map(|(name, method)| (name.clone().into_boxed_str(), method.function))
         .collect();
 
-    let mut inherent_trait_impls: DHashMap<(ModuleId, TraitId), Vec<traits::Impl>> = dmap::new();
-
     let implemented_generics: Box<[Type]> = (0..generics.count())
         .map(|i| compiler.types.intern(TypeFull::Generic(i)))
         .collect();
     let implemented_ty = compiler
         .types
         .intern(TypeFull::Instance(base, &implemented_generics));
-    for trait_impl in &def.impls {
-        let trait_def = compiler.resolve_path(module, def.scope, trait_impl.implemented_trait);
-        let trait_id = match trait_def {
-            Def::Trait(module, id) => (module, id),
-            Def::Invalid => continue,
-            _ => {
-                compiler.errors.emit(
-                    module,
-                    Error::TraitExpected.at_span(trait_impl.implemented_trait.span()),
-                );
-                continue;
-            }
-        };
-        let Some(checked_trait) = compiler.get_checked_trait(trait_id.0, trait_id.1) else {
-            // can't check trait impl because the trait was invalid
-            continue;
-        };
-        let checked_impl = traits::check_impl(
-            compiler,
-            &trait_impl.base,
-            implemented_ty,
-            module,
-            ast,
-            checked_trait.generics.count(),
-            &checked_trait.functions,
-            &checked_trait.functions_by_name,
-            &checked_trait.name,
-        );
-        if let Some(checked) = checked_impl {
+    let inherent_trait_impls = def
+        .impls
+        .iter()
+        .map(|trait_impl| {
+            let trait_def = compiler.resolve_path(module, def.scope, trait_impl.implemented_trait);
+            let trait_id = match trait_def {
+                Def::Trait(module, id) => (module, id),
+                Def::Invalid => return None,
+                _ => {
+                    compiler.errors.emit(
+                        module,
+                        Error::TraitExpected.at_span(trait_impl.implemented_trait.span()),
+                    );
+                    return None;
+                }
+            };
+            let Some(checked_trait) = compiler.get_checked_trait(trait_id.0, trait_id.1) else {
+                // can't check trait impl because the trait was invalid
+                return None;
+            };
+            let checked = traits::check_impl(
+                compiler,
+                &trait_impl.base,
+                implemented_ty,
+                module,
+                ast,
+                checked_trait.generics.count(),
+                &checked_trait.functions,
+                &checked_trait.functions_by_name,
+                &checked_trait.name,
+            )?;
             // TODO: replace this with proper attribute system with resolval
             let add_to_methods = !trait_impl
                 .attributes
@@ -107,6 +107,8 @@ pub fn type_def(
                 checked_trait.functions_by_name.len(),
                 checked.functions.len()
             );
+            // TODO: add invalid methods if impl check failed so they don't cause further
+            // errors
             if add_to_methods {
                 for (name, &idx) in &checked_trait.functions_by_name {
                     let id = checked.functions[idx as usize];
@@ -125,12 +127,9 @@ pub fn type_def(
                     }
                 }
             }
-            inherent_trait_impls
-                .entry(trait_id)
-                .or_default()
-                .push(checked);
-        }
-    }
+            Some((trait_id, checked))
+        })
+        .collect();
     ResolvedTypeDef {
         def: resolved_def,
         module,

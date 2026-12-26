@@ -17,7 +17,7 @@ pub use traits::trait_def;
 pub use type_def::type_def;
 
 use crate::{
-    Compiler, Def, InvalidTypeError, Type,
+    Compiler, InvalidTypeError, Type,
     callconv::CallConv,
     check::closure::CheckedClosure,
     compiler::{
@@ -138,16 +138,10 @@ pub fn function<H: Hooks>(
         &ast::FunctionContext::Impl(trait_id, idx) => {
             FunctionContext::Impl((module, trait_id), idx)
         }
-        ast::FunctionContext::InherentImpl(type_id, trait_path) => {
-            match compiler.resolve_path(module, function.scope, *trait_path) {
-                Def::Trait(trait_module, trait_id) => FunctionContext::InherentImpl(
-                    *parsed.symbols.types[type_id.idx()].get().unwrap(),
-                    (trait_module, trait_id),
-                ),
-                // since the trait is invalid anyways, this method hopefully won't need the correct context
-                _ => FunctionContext::None,
-            }
-        }
+        &ast::FunctionContext::InherentImpl { ty, impl_idx } => FunctionContext::InherentImpl {
+            ty: *parsed.symbols.types[ty.idx()].get().unwrap(),
+            impl_idx,
+        },
     };
 
     CheckedFunction {

@@ -32,7 +32,7 @@ use crate::{
     callconv::CallConv,
     check::{
         self, Hooks, ProjectErrors,
-        traits::{self, Candidates, SelectedInstance},
+        traits::{self, Candidates, Impl, SelectedInstance},
     },
     eval::{self, ConstValue, ConstValueId},
     helpers::IteratorExt,
@@ -790,12 +790,16 @@ impl Compiler {
         };
         let impls = instance
             .iter()
-            .filter_map(|&base| {
+            .flat_map(|&base| {
                 self.get_base_type_def(base)
                     .inherent_trait_impls
-                    .get(&trait_id)
+                    .iter()
+                    .filter_map(|inherent| {
+                        inherent.as_ref().and_then(|(impl_trait_id, impl_)| {
+                            (*impl_trait_id == trait_id).then_some(impl_)
+                        })
+                    })
             })
-            .flatten()
             .chain(&checked_trait.impls);
         let mut found = None;
         'impls: for impl_ in impls {
@@ -1012,11 +1016,12 @@ impl Compiler {
                 for &method in resolved.methods.values() {
                     self.get_hir(module, method);
                 }
-                for impls in resolved.inherent_trait_impls.values() {
-                    for impl_ in impls {
-                        for &id in &impl_.functions {
-                            self.get_hir(module, id);
-                        }
+                for impl_ in &resolved.inherent_trait_impls {
+                    let Some((_, impl_)) = impl_ else {
+                        continue;
+                    };
+                    for &id in &impl_.functions {
+                        self.get_hir(module, id);
                     }
                 }
             }
@@ -1292,7 +1297,6 @@ impl Compiler {
         self.module_path(self.get_base_type_def(base).module)
             + "."
             + &self.types.get_base(base).name
-            + "."
     }
 
     pub fn mangle_name(
@@ -1307,41 +1311,24 @@ impl Compiler {
         color_format::config::set_override(false);
         let mut name = match checked.context {
             FunctionContext::None => self.module_path(module) + ".",
-            FunctionContext::Method(base) => self.qualified_base_type_name(base),
-            FunctionContext::InherentImpl(base, trait_id) => {
-                self.qualified_base_type_name(base)
-                    + "."
-                    + self.get_trait_name(trait_id.0, trait_id.1)
-                    + "."
+            FunctionContext::Method(base) => self.qualified_base_type_name(base) + ".",
+            FunctionContext::InherentImpl { ty, impl_idx } => {
+                // TODO: does an invalid impl ever get mangled? If yes, handle it somehow
+                let (implemented_trait, impl_) = self.get_base_type_def(ty).inherent_trait_impls
+                    [impl_idx as usize]
+                    .as_ref()
+                    .unwrap();
+                let mut name = self.qualified_base_type_name(ty) + "@";
+                self.mangle_implemented_trait(&mut name, *implemented_trait, impl_);
+                name
             }
             FunctionContext::Impl(trait_id, idx) => {
                 let Some(checked_trait) = self.get_checked_trait(trait_id.0, trait_id.1) else {
                     unreachable!()
                 };
                 let impl_ = &checked_trait.impls[idx as usize];
-                let mut name = format!(
-                    "{}.{}",
-                    self.module_path(trait_id.0),
-                    self.get_trait_name(trait_id.0, trait_id.1),
-                );
-                // incorporate the trait generics instance if it could overlap with another
-                // impl implementing the same type
-                if !impl_.trait_instance.is_empty()
-                    && impl_
-                        .trait_instance
-                        .iter()
-                        .zip(0..)
-                        .any(|(ty, idx)| self.types.lookup(*ty) != TypeFull::Generic(idx))
-                {
-                    name.push('[');
-                    for (i, &ty) in impl_.trait_instance.iter().enumerate() {
-                        if i != 0 {
-                            name.push(',');
-                        }
-                        write!(name, "{}", self.display_type(ty, &impl_.generics)).unwrap();
-                    }
-                    name.push(']');
-                }
+                let mut name = String::new();
+                self.mangle_implemented_trait(&mut name, trait_id, impl_);
                 write!(
                     name,
                     "@{}.",
@@ -1374,6 +1361,39 @@ impl Compiler {
             name.push(']');
         }
         name
+    }
+
+    fn mangle_implemented_trait(
+        &self,
+        name: &mut String,
+        trait_id: (ModuleId, TraitId),
+        impl_: &Impl,
+    ) {
+        write!(
+            name,
+            "{}.{}",
+            self.module_path(trait_id.0),
+            self.get_trait_name(trait_id.0, trait_id.1),
+        )
+        .unwrap();
+        // incorporate the trait generics instance if it could overlap with another
+        // impl implementing the same type
+        if !impl_.trait_instance.is_empty()
+            && impl_
+                .trait_instance
+                .iter()
+                .zip(0..)
+                .any(|(ty, idx)| self.types.lookup(*ty) != TypeFull::Generic(idx))
+        {
+            name.push('[');
+            for (i, &ty) in impl_.trait_instance.iter().enumerate() {
+                if i != 0 {
+                    name.push(',');
+                }
+                write!(name, "{}", self.display_type(ty, &impl_.generics)).unwrap();
+            }
+            name.push(']');
+        }
     }
 
     pub fn module_path(&self, module: ModuleId) -> String {
@@ -2046,7 +2066,9 @@ pub struct ResolvedTypeDef {
     pub module: ModuleId,
     pub methods: DHashMap<Box<str>, FunctionId>,
     pub generics: Generics,
-    pub inherent_trait_impls: DHashMap<(ModuleId, TraitId), Vec<check::traits::Impl>>,
+    /// inherent impls that failed to check get None here so that indices of inherent impls
+    /// from the ast match up
+    pub inherent_trait_impls: Box<[Option<((ModuleId, TraitId), check::traits::Impl)>]>,
 }
 impl Default for ResolvedTypeDef {
     fn default() -> Self {
@@ -2055,7 +2077,7 @@ impl Default for ResolvedTypeDef {
             module: ModuleId::from_inner(0),
             methods: DHashMap::default(),
             generics: Generics::EMPTY,
-            inherent_trait_impls: DHashMap::default(),
+            inherent_trait_impls: Box::new([]),
         }
     }
 }
@@ -2262,7 +2284,7 @@ pub enum FunctionContext {
     None,
     Method(BaseType),
     Impl((ModuleId, TraitId), u32),
-    InherentImpl(BaseType, (ModuleId, TraitId)),
+    InherentImpl { ty: BaseType, impl_idx: u32 },
 }
 
 pub struct CheckedTrait {

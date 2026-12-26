@@ -56,7 +56,7 @@ impl Types {
                     module,
                     methods: DHashMap::default(),
                     generics: Generics::EMPTY,
-                    inherent_trait_impls: DHashMap::default(),
+                    inherent_trait_impls: Box::new([]),
                 }),
             });
             if generics.count() == 0 {

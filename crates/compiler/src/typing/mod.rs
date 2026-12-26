@@ -1356,7 +1356,7 @@ impl TypeTable {
                         module,
                         methods: DHashMap::default(),
                         generics: Generics::EMPTY,
-                        inherent_trait_impls: DHashMap::default(),
+                        inherent_trait_impls: Box::new([]),
                     },
                 );
                 let start = buf.len();
@@ -1447,18 +1447,16 @@ impl TypeTable {
                         module,
                         methods: HashMap::default(),
                         generics: generics.clone(),
-                        inherent_trait_impls: [(
+                        inherent_trait_impls: Box::new([Some((
                             builtins::get_fn_trait(compiler),
-                            vec![traits::Impl {
+                            traits::Impl {
                                 generics,
                                 trait_instance: vec![params, return_type],
                                 impl_ty: closure_impl_ty,
                                 functions: vec![function],
                                 impl_module: module,
-                            }],
-                        )]
-                        .into_iter()
-                        .collect(),
+                            },
+                        ))]),
                     });
                 buf.truncate(start);
                 buf.reserve(type_generics.count as usize);
