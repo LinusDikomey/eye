@@ -5,6 +5,7 @@ use core::iter::Iterator;
 use std::{
     cell::{OnceCell, RefCell},
     collections::{VecDeque, hash_map},
+    fmt::Write,
     ops::Index,
     path::{Path, PathBuf},
 };
@@ -1318,12 +1319,36 @@ impl Compiler {
                     unreachable!()
                 };
                 let impl_ = &checked_trait.impls[idx as usize];
-                format!(
-                    "{}.{}@{}.",
+                let mut name = format!(
+                    "{}.{}",
                     self.module_path(trait_id.0),
                     self.get_trait_name(trait_id.0, trait_id.1),
+                );
+                // incorporate the trait generics instance if it could overlap with another
+                // impl implementing the same type
+                if !impl_.trait_instance.is_empty()
+                    && impl_
+                        .trait_instance
+                        .iter()
+                        .zip(0..)
+                        .any(|(ty, idx)| self.types.lookup(*ty) != TypeFull::Generic(idx))
+                {
+                    name.push('[');
+                    for (i, &ty) in impl_.trait_instance.iter().enumerate() {
+                        if i != 0 {
+                            name.push(',');
+                        }
+                        write!(name, "{}", self.display_type(ty, &impl_.generics)).unwrap();
+                    }
+                    name.push(']');
+                }
+                write!(
+                    name,
+                    "@{}.",
                     self.display_type(impl_.impl_ty, &impl_.generics)
                 )
+                .unwrap();
+                name
             }
         };
         color_format::config::unset_override();
