@@ -36,7 +36,7 @@ impl IrModify {
 
     pub fn get_ref_ty(&self, r: Ref) -> TypeId {
         match r {
-            Ref::UNIT => TypeId::I1,
+            Ref::UNIT => TypeId::UNIT,
             Ref::TRUE | Ref::FALSE => TypeId::I1,
             _ => {
                 if r.idx() < self.ir.insts.len() {

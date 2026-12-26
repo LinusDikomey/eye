@@ -105,7 +105,13 @@ pub fn function_body(env: &Environment, ir: &FunctionIr, types: &Types, function
                     }
                     Argument::BlockTarget(BlockTarget(target, args)) => {
                         assert!(target.0 <= ir.block_count());
-                        for arg in args.iter() {
+                        let block_params = ir.get_block_args(target);
+                        assert_eq!(
+                            args.len(),
+                            block_params.count as usize,
+                            "Block Target argument count mismatch"
+                        );
+                        for (&arg, param) in args.iter().zip(block_params.iter()) {
                             if let Some(i) = arg.into_ref() {
                                 let arg_block = ir.find_block_for_position(i);
                                 assert!(
@@ -113,6 +119,14 @@ pub fn function_body(env: &Environment, ir: &FunctionIr, types: &Types, function
                                     "Instruction at {r} uses {arg} from a non-dominating block"
                                 );
                             }
+                            let expected_ty = ir.get_ref_ty(param);
+                            let arg_ty = ir.get_ref_ty(arg);
+                            assert!(
+                                types.are_equal(expected_ty, arg_ty),
+                                "Type mismatch in BlockTarget: {} != {}",
+                                types.display_type(expected_ty, env.primitives()),
+                                types.display_type(arg_ty, env.primitives()),
+                            )
                         }
                     }
                     _ => {}

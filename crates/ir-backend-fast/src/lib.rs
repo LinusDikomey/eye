@@ -314,7 +314,10 @@ impl<'a, I: McInst> IselCtx<'a, I> {
                 let slot_count = ir::slots::slot_count(types[ir.get_ref_ty(from)], types);
                 debug_assert_eq!(
                     slot_count,
-                    ir::slots::slot_count(types[ir.get_ref_ty(to)], types)
+                    ir::slots::slot_count(types[ir.get_ref_ty(to)], types),
+                    "Slot count mismatch between types of {from}: {} != {to}: {}",
+                    types.display_type(ir.get_ref_ty(from), env.primitives()),
+                    types.display_type(ir.get_ref_ty(to), env.primitives()),
                 );
                 let from = if from.is_ref() {
                     self.regs.get(from, slot_count)

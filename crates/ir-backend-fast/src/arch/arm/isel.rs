@@ -149,8 +149,13 @@ ir::visitor! {
         }
     };
     (%r = arith.Not a) => {
-        arm.subs_i32(WZR, ctx.regs.get_one(a), 1);
-        arm.csinc_32(ctx.regs.get_one(r), WZR, WZR, Cond::NE as u32)
+        let res = ctx.regs.get_one(r);
+        if let Some(b) = a.into_bool() {
+            ir.replace(env, r, arm.movz_32(res, 0, (!b) as u8 as u32));
+        } else {
+            ir.add_before(env, r, arm.subs_i32(WZR, ctx.regs.get_one(a), 1));
+            ir.replace(env, r, arm.csinc_32(res, WZR, WZR, Cond::NE as u32));
+        }
     };
     (%r = arith.Add a b) => ctx.arith(
         env, ir, types, r, a, b,
